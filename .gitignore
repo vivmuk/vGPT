@@ -50,3 +50,6 @@ build/
 
 # Netlify
 .netlify/
+
+# Agent file store
+.data/

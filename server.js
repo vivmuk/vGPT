@@ -14,18 +14,21 @@ const fs = require('fs');
 //   2. Server env `VENICE_API_KEY` (shared key baked into the deployment)
 // ═══════════════════════════════════════════════════════════════════════════
 
-const VENICE_API_BASE = 'https://api.venice.ai/api/v1';
+const VENICE_API_BASE = process.env.VENICE_API_BASE || 'https://api.venice.ai/api/v1';
 const SERVER_API_KEY = process.env.VENICE_API_KEY || '';
 
 const app = express();
+app.set('trust proxy', 1); // one hop: Railway's edge
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_DIR = path.join(__dirname, 'dist');
 // Prefer the hand-built PWA in /public; fall back to an Expo export if present.
 const WEB_ROOT = fs.existsSync(PUBLIC_DIR) ? PUBLIC_DIR : DIST_DIR;
 
-app.use(express.json({ limit: '60mb' }));
-app.use(express.text({ type: 'text/plain', limit: '60mb' }));
+// /api/files takes raw bytes of any type and parses its own body.
+const jsonBody = express.json({ limit: '60mb' });
+const textBody = express.text({ type: 'text/plain', limit: '60mb' });
+app.use((req, res, next) => (req.path.startsWith('/api/files/') ? next() : jsonBody(req, res, (e) => (e ? next(e) : textBody(req, res, next)))));
 
 // CORS for the /api surface.
 app.use('/api', (req, res, next) => {
@@ -38,7 +41,7 @@ app.use('/api', (req, res, next) => {
 
 console.log('=== vGPT server starting ===');
 console.log('Node:', process.version, '| PORT:', PORT);
-console.log('Shared VENICE_API_KEY:', SERVER_API_KEY ? `***${SERVER_API_KEY.slice(-4)}` : 'NOT SET (users must bring their own key)');
+console.log('Shared VENICE_API_KEY:', SERVER_API_KEY ? 'set' : 'NOT SET (users must bring their own key)');
 console.log('Web root:', WEB_ROOT, fs.existsSync(WEB_ROOT) ? '(ok)' : '(MISSING!)');
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -279,7 +282,7 @@ app.post('/api/chat', async (req, res) => {
         }
       };
       pump();
-      req.on('close', () => reader.cancel().catch(() => {}));
+      res.on('close', () => reader.cancel().catch(() => {})); // stop paying when the reader leaves
     } else {
       res.status(response.status).type('application/json').send(await response.text());
     }
@@ -397,6 +400,10 @@ app.post('/api/fetch-media', async (req, res) => {
     res.status(502).json({ error: 'Media fetch failed', details: err.message });
   }
 });
+
+// ── agent runs, files, share links ─────────────────────────────────────────────
+
+require('./lib/routes')(app, { requireKey, sharedKey: SERVER_API_KEY, webRoot: WEB_ROOT });
 
 // ── static files + SPA fallback ────────────────────────────────────────────────
 

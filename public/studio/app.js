@@ -79,6 +79,7 @@ function renderPlate() {
     el('div', { class: 'screen-print', text: 'venice instrument' }),
   ]));
   plate.appendChild(el('div', { class: 'pwr' }, [el('span', { class: 'led' }), 'PWR']));
+  plate.appendChild(el('a', { class: 'util', href: '/', html: icon('chat', 17), title: 'Back to vGPT chat', 'aria-label': 'Back to vGPT chat' }));
   plate.appendChild(el('button', { class: 'util', html: icon('settings', 17), title: 'Service panel', onclick: openSettings }));
   plate.appendChild(el('div', { class: 'scr-row' }, [el('span', { class: 'screw' }), el('span', { class: 'screw' })]));
 }

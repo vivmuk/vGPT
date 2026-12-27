@@ -1,96 +1,94 @@
-# vGPT — Venice AI Super App
+# vGPT
 
-[![Venice AI](https://img.shields.io/badge/Powered%20by-Venice%20AI-FF7F50.svg)](https://venice.ai/)
-[![PWA](https://img.shields.io/badge/PWA-installable-8A6BFF.svg)](#)
+[![Venice AI](https://img.shields.io/badge/Powered%20by-Venice%20AI-0B6B5E.svg)](https://venice.ai/)
+[![PWA](https://img.shields.io/badge/PWA-installable-5C6B68.svg)](#)
 
-A **futuristic, mobile-first multimodal super app** that puts the entire Venice AI
-platform in one place. Chat, generate and edit images, upscale, remove
-backgrounds, make videos, compose music, synthesise voices, and transcribe audio —
-then **chain any result into the next tool**. Generate an image → animate it into a
-video → or edit, enhance, and remix it, all in a couple of taps.
+One chat that researches, writes, builds, draws, films, composes and speaks. Ask for
+an outcome; vGPT plans the work, picks a Venice model for each part, and shows what it
+makes in the conversation.
 
-The web app is a self-contained, instant-loading PWA served by a thin Node/Express
-proxy. No heavy framework, no build step — it loads fast and feels native on a phone.
+## Two ways to chat
 
-## ✨ What it can do
+**Agent** (default). An orchestrator model works through your request with up to 20, 50
+or 100 tool calls. You never choose a model.
 
-Every tool reads each model's advertised **capabilities and constraints** from the
-Venice `/models` endpoint and builds its form (and request payload) dynamically — so
-new models with new parameters work automatically, and unsupported parameters are
-never sent.
+- The run happens on the server, so you can close the tab or lock your phone and pick
+  it up again later.
+- Send a message while it works to change direction.
+- It asks before spending more than your threshold on one item, and stops using tools
+  at your spending limit for the request.
 
-| Tool | Venice endpoints | Highlights |
-|------|------------------|------------|
-| **Chat** | `/chat/completions` | Streaming, reasoning, web search, vision (attach images) |
-| **Image · Generate** | `/image/generate` | Aspect ratio / resolution / steps / CFG / styles / variants — per model |
-| **Image · Edit** | `/image/edit`, `/image/multi-edit` | Prompt-based editing, multi-image compositing |
-| **Image · Enhance** | `/image/upscale` | Upscale up to 4× and AI detail enhancement |
-| **Image · Remove BG** | `/image/background-remove` | Transparent-PNG cutouts |
-| **Video** | `/video/queue` → `/video/retrieve` | Text-to-video & image-to-video, duration/resolution/audio, live price quote |
-| **Audio · Music** | `/audio/queue` → `/audio/retrieve` | Lyrics, instrumental, voice, duration, speed — per model |
-| **Audio · Speech** | `/audio/speech` | 100+ voices, formats, speed, style prompts |
-| **Audio · Transcribe** | `/audio/transcriptions` | Speech-to-text from any audio/video file |
-| **Library** | — | Every creation, persisted locally, with one-tap chaining |
+**Direct**. Talk to any single Venice model with its full set of parameters: chat, image,
+image editing, video, music, speech and transcription. *Try another model* answers the
+same message with a different model so you can compare time to first token, speed and cost.
 
-## 🔑 Access & the 5-query free trial
+## Agent tools
 
-- **Shared key (optional):** set `VENICE_API_KEY` on the server and *anyone* who
-  opens the site gets **5 free queries** to try every feature.
-- **Bring your own key:** after the free trial — or any time — a user pastes their
-  own Venice API key for **unlimited** use on their own credits. The key is stored
-  only in their browser (`localStorage`) and sent straight to Venice via the proxy;
-  it is never persisted server-side.
-- Don't have a key? The app links to **https://venice.ai/chat?ref=yN8qqI** to get one,
-  and a key shared by anyone can simply be pasted in.
+| Tool | What it does |
+|---|---|
+| `web_search`, `read_url`, `x_search` | Research the web and X |
+| `delegate` | Run several specialist agents in parallel |
+| `generate_image`, `edit_image`, `process_image` | Create, edit, upscale, remove backgrounds |
+| `generate_video`, `generate_music`, `text_to_speech` | Render clips, songs and narration |
+| `transcribe_audio`, `analyze_media`, `read_file` | Understand what you attach |
+| `create_artifact`, `edit_artifact` | Web pages and apps, documents, SVG, tables, code |
+| `update_plan`, `list_models` | Track progress, look up models |
 
-## 🚀 Run / deploy
+Artifacts run in a sandbox that can't reach your key or chats. Any artifact, file or whole
+chat can be shared as a link and removed again from Settings.
+
+## Run
+
+Needs Node 22.
 
 ```bash
 npm install
-VENICE_API_KEY=your_key_here npm start   # serves the PWA + proxy on :3000
+npm start          # http://localhost:3000
+npm test           # runs against a mock Venice API, no key needed
 ```
 
-On **Railway** (configured in `railway.toml`): build runs `npm install`, start runs
-`npm start`. Set `VENICE_API_KEY` in the service variables for the shared free trial
-(or leave it unset to require every visitor to bring their own key).
+| Variable | Purpose |
+|---|---|
+| `VENICE_API_KEY` | Optional shared key, so visitors can try vGPT without their own |
+| `DATA_DIR` | Where shared links are kept. Defaults to the Railway volume if there is one, else `./.data` |
+| `STORE_MAX_MB` | Disk limit for stored files (2048) |
+| `SHARED_MAX_STEPS`, `SHARED_MAX_USD`, `SHARED_RUNS_PER_DAY` | Agent limits for visitors on the shared key (20, 0.5, 5) |
 
-### Why Node and not Rust?
+**On Railway, attach a volume** to the service. Without one, shared links stop working at
+the next deploy.
 
-The server is a thin I/O-bound proxy — its job is to forward requests to Venice and
-stream responses back. Latency is dominated by model inference and network round-trips,
-not by our process's CPU, so a Rust rewrite would add a lot of complexity (and break
-the zero-config Railway/Node pipeline) for no perceptible speed gain. The real
-performance wins are already here: a framework-free static PWA that loads instantly,
-60-second model caching, and streamed chat.
+Visitors can paste their own Venice key in Settings. It is stored in their browser and held
+in server memory only while a run is using it.
 
-## 🏗️ Architecture
+## How it fits together
 
 ```
-server.js                # Express proxy for the full Venice API + static host
-  /api/config            # whether a shared key is configured
-  /api/models            # model catalogue (cached 60s)
-  /api/chat              # streaming chat completions
-  /api/image/*           # generate · edit · multi-edit · upscale · background-remove · styles
-  /api/video/*           # quote · queue · retrieve · complete
-  /api/audio/*           # quote · queue · retrieve · complete · speech · transcriptions
-  /api/fetch-media       # fetch presigned media (VPS-backed video models)
+server.js            Express host and the plain Venice proxy (/api/chat, /api/image/*, …)
+lib/
+  agent.js           The run loop: event log, steering, approvals, budget, compaction
+  router.js          Chooses the orchestrator tier and the model for each kind of media
+  tools.js           Tool definitions and implementations
+  venice.js          Venice client: retries, streaming, polling, model catalogue
+  store.js           Working files and shares on disk
+  routes.js          /api/agent/*, /api/files, /api/shares, /f/:id, /s/:id
 public/
-  index.html             # app shell + PWA manifest
-  styles.css             # futuristic glass/neon theme
-  core.js                # state, API client, capability helpers, asset store
-  tools.js               # one capability-driven view per feature
-  app.js                 # navigation, model picker, settings, free-trial unlock
+  index.html, css/, js/   The app. Plain ES modules, no build step
+  share.html              Public page for shared links
+  studio/                 The previous interface, still available at /studio/
+test/                Agent tests and the mock Venice API
 ```
 
-The proxy resolves the API key per request — a `x-venice-key` header (bring-your-own)
-takes priority, falling back to the server's `VENICE_API_KEY`. Binary responses
-(images, audio, video) are returned to the client as base64 data URLs for uniform,
-CORS-free rendering, downloading and chaining.
+**Routing** has two levels. Obvious requests are sorted by rules at no cost; the rest go to a
+small, fast model that returns a tier (fast, balanced or max). Models are then matched
+against the live Venice catalogue, so new releases are picked up and retired ones skipped.
 
-> The `app/`, `constants/`, `types/` and `utils/` directories contain the original
-> Expo/React Native project, kept for native development. The deployed web experience
-> is the PWA in `public/`.
+**Long runs** append every event to a log. The browser replays from the last event it saw
+after a reload or dropped connection. When the context fills up, older steps are summarised.
+The loop's design borrows ideas from
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
----
+Chats and files live in the browser (IndexedDB). The server keeps working copies for 48
+hours, plus anything you share. Runs are held in memory, so a deploy ends any in progress.
 
-Made with ❤️ and powered by [Venice AI](https://venice.ai/).
+> `app/`, `constants/`, `types/` and `utils/` hold the original Expo project, which the
+> deployed site doesn't use.
