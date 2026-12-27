@@ -61,7 +61,7 @@ export function fileCard(f, io, { actions = [], onOpen, old } = {}) {
         el('button', { type: 'button', class: 'card-title', onclick: onOpen }, el('span', { class: 'ic', html: icon(f.type === 'html' ? 'artifact' : f.type === 'code' ? 'code' : 'doc', 17) }),
           el('span', { class: 'ct' }, el('b', { text: f.title }), el('small', { text: `${kindLabel(f)}${f.version > 1 || old ? ` · version ${f.version || 1}` : ''}${old ? ', replaced below' : ''}` }))),
         !old && el('div', { class: 'acts' }, actions)),
-      !old && artifactBody(f, io));
+      !old && el('div', { class: 'peek' }, artifactBody(f, io), onOpen && el('button', { type: 'button', class: 'peek-open', 'aria-label': `Open ${f.title}`, onclick: onOpen })));
   }
   return el('article', { class: `card ${f.kind}` }, mediaBody(f, io), el('footer', {}, el('small', { text: f.modelName || kindLabel(f), title: f.prompt }), el('div', { class: 'acts' }, actions)));
 }

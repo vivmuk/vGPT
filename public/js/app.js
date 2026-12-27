@@ -3,12 +3,13 @@ import { settings, saveSettings, account, setAccount, api, getJson, postJson, db
 import * as M from './models.js';
 import * as R from './run.js';
 import { userTurn, assistantTurn, turnText } from './turns.js';
+import { water, fill as fillWater, swell } from './water.js';
 import { fileCard, artifactBody, mediaBody, fileName, kindLabel } from './cards.js';
 
 const REF = 'https://venice.ai/chat?ref=yN8qqI', FREE = 5;
 const chats = new Map();          // every chat, loaded once
 let chat, views = new Map(), draft = [], ctx, panel = null, recorder = null;
-const isMobile = () => matchMedia('(max-width: 860px)').matches;
+const isMobile = () => matchMedia('(max-width: 899px)').matches;
 const tap = matchMedia('(pointer: coarse)');
 
 // ── chats ────────────────────────────────────────────────────────────────────
@@ -34,7 +35,7 @@ function openChat(c) {
     compare: (t) => pickModel(t.type, (m) => begin('direct', { type: t.type, model: m })),
   };
   draw(); drawSide(); drawComposer();
-  $('#thread').scrollTop = $('#thread').scrollHeight;
+  $('#thread').scrollTop = c.turns.length ? $('#thread').scrollHeight : 0;
   if (!tap.matches) $('#input').focus();
 }
 
@@ -57,7 +58,7 @@ function refresh(c) {
   if (c !== chat) { drawSide(); return; }
   frame ||= requestAnimationFrame(() => {
     frame = 0; const s = $('#thread'), pinned = s.scrollHeight - s.scrollTop - s.clientHeight < 90;
-    draw(); drawRunbar();
+    draw(); drawRunbar(); tide(c);
     if (pinned) s.scrollTop = s.scrollHeight;
   });
 }
@@ -70,11 +71,11 @@ const STARTERS = [
 ];
 function welcome() {
   const noKey = catalog.ready && !account.key && !catalog.shared;
-  return el('div', { class: 'welcome' },
-    el('h1', { text: noKey ? 'Connect Venice to start' : 'What should we make?' }),
+  const h = el('h1'); swell(h, noKey ? ['Connect', 'Venice'] : ['What should', 'we make?']);
+  return el('div', { class: 'welcome' }, h,
     noKey ? keyForm() : el('p', { text: settings.mode === 'agent' ? 'Ask for anything. vGPT plans the work and picks the right Venice model for each part.' : 'Talk to any Venice model directly, with its full set of controls.' }),
     catalog.error && el('div', { class: 'error' }, el('p', { text: `The model list didn’t load. ${catalog.error.message}` }), button('Try again', 'retry', boot2)),
-    !noKey && settings.mode === 'agent' && el('div', { class: 'starters' }, STARTERS.map(([ic, h, t]) => el('button', { type: 'button', onclick: () => { $('#input').value = t; grow(); $('#input').focus(); } }, el('span', { class: 'ic', html: icon(ic, 18) }), el('span', {}, el('b', { text: h }), el('span', { text: t }))))));
+    !noKey && settings.mode === 'agent' && el('div', { class: 'starters' }, STARTERS.map(([, h, t]) => el('button', { type: 'button', onclick: (e) => { water.drop(e.clientX, 1); $('#input').value = t; grow(); $('#input').focus(); } }, el('b', { text: h }), el('span', { text: t })))));
 }
 function keyForm(done) {
   const i = el('input', { type: 'password', placeholder: 'Venice API key', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Venice API key' });
@@ -205,39 +206,54 @@ function settle(c, t) {
   if (t.status === 'running') t.status = 'error';
   c.at = Date.now(); save(c); drawSide();
   if (c === chat) { refresh(c); drawComposer(); }
+  if (c === chat) { water.stir(0.7); buzz([10, 60, 10]); }
   if (document.hidden && t.status === 'done') { document.title = `Done: ${c.title}`; addEventListener('focus', () => { document.title = 'vGPT'; }, { once: true }); }
 }
 const stopRun = () => { const t = running(); if (!t) return; if (t.abort) t.abort.abort(); else if (t.runId) R.stop(t).catch(e => toast(e.message, 'err')); };
 
 // ── composer ─────────────────────────────────────────────────────────────────
-const grow = () => { const i = $('#input'); i.style.height = 'auto'; i.style.height = `${Math.min(i.scrollHeight, innerHeight * 0.35)}px`; $('#send').disabled = !i.value.trim() && !draft.length; };
+const buzz = (n = 8) => { try { navigator.vibrate?.(n); } catch {} };
+function grow() {
+  const i = $('#input'); i.style.height = 'auto'; i.style.height = `${Math.min(i.scrollHeight, innerHeight * 0.35)}px`;
+  // One button that is always the next sensible thing: talk, send, or stop.
+  const live = running(), has = i.value.trim() || draft.length, state = recorder ? 'rec' : live && !(live.mode === 'agent' && i.value.trim()) ? 'stop' : has ? 'send' : 'talk', b = $('#go');
+  if (b.dataset.state !== state) { b.dataset.state = state; b.innerHTML = icon({ rec: 'stop', stop: 'stop', send: 'up', talk: 'mic' }[state], 24); b.setAttribute('aria-label', { rec: 'Finish dictating', stop: 'Stop', send: live ? 'Send to the running agent' : 'Send', talk: 'Dictate' }[state]); }
+  tide();
+}
+const calm = { steps: new WeakMap() };
+function tide(c = chat) {
+  const t = c && running(c), dock = $('#dock').getBoundingClientRect(), used = t ? (t.mode === 'agent' ? (t.steps || 0) / (t.max || settings.maxSteps) : 0.12) : 0;
+  water.level(dock.top + 6 - (t ? 26 + used * innerHeight * 0.5 : 0));
+  water.mood(recorder ? 0.12 : t ? 0.3 : 0.06);
+  if (t && (calm.steps.get(t) || 0) < (t.steps || 0)) { calm.steps.set(t, t.steps); water.drop(innerWidth * (0.2 + 0.6 * Math.random()), 0.9); }
+}
 function drawRunbar() {
   const t = running(), bar = $('#runbar');
   bar.hidden = !t; if (!t) return;
-  const agent = t.mode === 'agent', max = t.max || settings.maxSteps, n = t.steps || 0, plan = t.blocks.find(b => b.t === 'plan')?.steps, now = plan?.find(s => s.status === 'active');
-  const ticks = 20, on = Math.ceil((n / max) * ticks);
-  fill(bar, el('div', { class: 'rb-main' }, el('b', { text: t.offline ? 'Reconnecting. The run is still going.' : now?.title || (agent ? 'Working on it' : `${t.model} is working`) }),
-    t.queued?.length ? el('small', { text: `Will read next: ${t.queued.at(-1)}` }) : agent && el('small', { text: 'You can leave this page. The run carries on.' })),
-  agent && el('div', { class: 'gauge', role: 'img', 'aria-label': `${n} of ${max} tool calls used` }, el('span', { class: 'ticks' }, Array.from({ length: ticks }, (_, i) => el('i', { class: i < on ? 'on' : '' }))), el('span', { text: `${n}/${max}${t.cost ? ` · ${usd(t.cost)}` : ''}` })),
-  button('Stop', 'stop', stopRun, 'btn small'));
+  const agent = t.mode === 'agent', plan = t.blocks.find(b => b.t === 'plan')?.steps, now = plan?.find(s => s.status === 'active');
+  fill(bar, el('b', { text: t.offline ? 'Reconnecting. The run is still going.' : (t.draft && /artifact/.test(t.draft.name) ? `Writing ${t.draft.title || 'the page'}, ${t.draft.lines} lines` : '') || now?.title || (agent ? 'Working on it' : `${t.model} is working`) }),
+    t.queued?.length ? el('span', { text: `Next: ${t.queued.at(-1)}` }) : agent && el('span', { class: 'num', text: `${t.steps || 0} of ${t.max || settings.maxSteps}${t.cost ? `, ${usd(t.cost)}` : ''}` }));
 }
 function drawComposer() {
-  const agent = settings.mode === 'agent', live = running(), type = settings.direct.type, m = M.current(type);
-  document.querySelectorAll('#mode button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === settings.mode));
-  const opts = $('#opts'); $('#composer').dataset.mode = settings.mode;
-  if (agent) {
-    const s = el('select', { 'aria-label': 'Most tool calls per request', onchange: (e) => { settings.maxSteps = +e.target.value; saveSettings(); } }, [20, 50, 100].map(n => el('option', { value: n, text: isMobile() ? `${n} calls` : `Up to ${n} tool calls`, selected: n === settings.maxSteps })));
-    opts.replaceChildren(el('label', { class: 'pick' }, s, el('span', { html: icon('down', 14) })));
-  } else {
-    const set = m ? M.active(m).length : 0;
-    fill(opts,
-      el('button', { type: 'button', class: 'pick', onclick: () => pickModel(type, (x, ty) => { settings.direct.type = ty; settings.direct.models[ty] = x.id; saveSettings(); drawComposer(); }, true) }, el('span', { class: 'ic', html: icon(M.typeInfo(type).icon, 15) }), el('span', { class: 'mn', text: M.modelName(m) }), el('span', { html: icon('down', 14) })),
-      m && el('button', { type: 'button', class: 'pick', onclick: () => tune(m), 'aria-label': `Model settings${set ? `, ${set} changed` : ''}` }, el('span', { class: 'ic', html: icon('gear', 15) }), set ? el('span', { text: set }) : ''));
-  }
-  $('#input').placeholder = live ? (live.mode === 'agent' ? 'Add a detail or change direction' : 'Working') : agent ? 'Describe what you want done' : { text: `Message ${M.modelName(m)}`, image: 'Describe an image', inpaint: 'Attach an image and describe the change', video: 'Describe the scene and motion', music: 'Describe the genre, mood and instruments', tts: 'Text to speak aloud', asr: 'Attach audio or video to transcribe' }[type];
-  $('#send').setAttribute('aria-label', live ? 'Send to the running agent' : 'Send');
+  const agent = settings.mode === 'agent', live = running(), type = settings.direct.type, m = M.current(type), set = !agent && m ? M.active(m).length : 0;
+  fill($('#opts'),
+    el('button', { type: 'button', class: 'pick', 'aria-haspopup': 'dialog', onclick: openMode }, el('b', { text: agent ? 'Agent' : M.modelName(m) }), el('span', { text: agent ? `${settings.maxSteps} calls` : M.typeInfo(type).label })),
+    !agent && m && el('button', { type: 'button', class: 'pick tune', onclick: () => tune(m), 'aria-label': `Model settings${set ? `, ${set} changed` : ''}` }, el('span', { class: 'ic', html: icon('gear', 18) }), set > 0 && el('b', { text: set })));
+  $('#input').placeholder = live ? (live.mode === 'agent' ? 'Add a detail or change course' : 'Working') : agent ? 'Ask for anything' : { text: 'Message', image: 'Describe an image', inpaint: 'Attach an image, describe the change', video: 'Describe the scene and motion', music: 'Describe the genre and mood', tts: 'Text to speak aloud', asr: 'Attach audio or video' }[type];
   $('#drafts').replaceChildren(...draft.map((d, i) => el('div', { class: `draft ${d.kind}` }, d.kind === 'image' ? el('img', { src: d.url, alt: '' }) : el('span', { class: 'ic', html: icon(d.kind, 17) }), el('span', { text: d.name }), iconButton(`Remove ${d.name}`, 'x', () => { draft.splice(i, 1); drawComposer(); }))));
-  grow(); drawRunbar();
+  drawRunbar(); grow();
+}
+function openMode() {
+  const body = el('div', {}), d = dialog('How should vGPT work?', body, { wide: settings.mode === 'direct' });
+  const set = (mode) => { settings.mode = mode; saveSettings(); drawComposer(); if (!chat.turns.length) draw(); };
+  const show = () => {
+    const agent = settings.mode === 'agent', tab = (l, m) => el('button', { type: 'button', 'aria-pressed': String(settings.mode === m), 'data-m': m, onclick: () => { set(m); show(); }, text: l });
+    fill(body, el('div', { class: 'seg big', role: 'group', 'aria-label': 'Chat mode' }, tab('Agent', 'agent'), tab('Direct', 'direct')),
+      el('p', { class: 'hint', text: agent ? 'Plans the work and picks every model for you. Choose the most tool calls it can make per request.' : 'You choose one Venice model and control all of its settings.' }),
+      agent ? el('div', { class: 'depths' }, [[20, 'Quick', 'Answers, single images, short lookups'], [50, 'Standard', 'Research, pages, multi-part projects'], [100, 'Deep', 'Long projects with many moving parts']].map(([n, l, h]) => el('button', { type: 'button', 'aria-pressed': String(settings.maxSteps === n), onclick: () => { settings.maxSteps = n; saveSettings(); drawComposer(); buzz(); d.close(); } }, el('span', { class: 'n', text: n }), el('span', {}, el('b', { text: l }), el('small', { text: h }))))) 
+        : modelList(settings.direct.type, (x, ty) => { settings.direct.type = ty; settings.direct.models[ty] = x.id; saveSettings(); drawComposer(); d.close(); }, true));
+  };
+  show();
 }
 
 const SAFE = /^image\/(png|jpeg|webp)$/;
@@ -268,17 +284,19 @@ async function dictate() {
   if (!m) return toast('No transcription model is available with this key.', 'err');
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('This browser can’t record audio.', 'err');
   let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast('Allow microphone access to dictate.', 'err'); }
-  const parts = [], b = $('#mic'); recorder = new MediaRecorder(stream);
+  const parts = [], b = $('#go'); recorder = new MediaRecorder(stream);
+  const ac = new AudioContext(), an = ac.createAnalyser(), buf = new Uint8Array(256); an.fftSize = 512; ac.createMediaStreamSource(stream).connect(an);
+  const hear = () => { if (!recorder) return ac.close(); an.getByteTimeDomainData(buf); water.stir(Math.min(1, buf.reduce((a, v) => Math.max(a, Math.abs(v - 128)), 0) / 55)); requestAnimationFrame(hear); };
   recorder.ondataavailable = e => e.data.size && parts.push(e.data);
   recorder.onstop = async () => {
-    stream.getTracks().forEach(t => t.stop()); const mime = recorder.mimeType.split(';')[0]; recorder = null; b.className = 'icon-btn busy'; b.setAttribute('aria-label', 'Transcribing');
+    stream.getTracks().forEach(t => t.stop()); const mime = recorder.mimeType.split(';')[0]; recorder = null; grow(); b.classList.add('busy');
     try {
       const r = await postJson('/api/audio/transcriptions', { audio: await b64(new Blob(parts), mime), filename: `speech.${mime.includes('mp4') ? 'mp4' : mime.includes('ogg') ? 'ogg' : 'webm'}`, model: m.id });
-      if (r.text?.trim()) { const i = $('#input'); i.value = `${i.value} ${r.text}`.trim(); grow(); i.focus(); } else toast('No speech was heard.', 'err');
+      if (r.text?.trim()) { const i = $('#input'); i.value = `${i.value} ${r.text}`.trim(); grow(); } else toast('No speech was heard.', 'err');
     } catch (e) { toast(e.message, 'err'); }
-    b.className = 'icon-btn'; b.setAttribute('aria-label', 'Dictate');
+    b.classList.remove('busy');
   };
-  recorder.start(); b.classList.add('rec'); b.setAttribute('aria-label', 'Stop recording');
+  recorder.start(); hear(); buzz(); grow();
 }
 
 // ── files, panel, sharing ────────────────────────────────────────────────────
@@ -334,16 +352,16 @@ function shareChat() {
 }
 
 // ── dialogs ──────────────────────────────────────────────────────────────────
-function pickModel(type, done, switchable) {
+function pickModel(type, done) { const d = dialog('Choose a model', modelList(type, (m) => { d.close(); done(m); }), { wide: true }); }
+function modelList(type, done, switchable) {
   const list = el('div', { class: 'models' }), find = el('input', { type: 'search', placeholder: 'Search models', 'aria-label': 'Search models', oninput: () => show() }), tabs = el('div', { class: 'tabs' });
-  const d = dialog('Choose a model', el('div', {}, switchable && tabs, find, list), { wide: true });
   const show = () => {
     tabs.replaceChildren(...M.TYPES.map(t => el('button', { type: 'button', 'aria-pressed': String(t.k === type), onclick: () => { type = t.k; show(); } }, el('span', { class: 'ic', html: icon(t.icon, 15) }), t.label)));
     const qs = find.value.toLowerCase().split(/\s+/).filter(Boolean), cur = M.current(type)?.id;
     const ms = M.byType(type).filter(m => { const h = `${M.modelName(m)} ${m.id} ${M.badges(m).join(' ')}`.toLowerCase(); return qs.every(x => h.includes(x)); });
-    list.replaceChildren(...(ms.length ? ms.map(m => el('button', { type: 'button', class: `model${m.id === cur ? ' on' : ''}`, onclick: () => { d.close(); done(m, type); } }, el('b', { text: M.modelName(m) }), el('span', { class: 'mp', text: M.price(m) }), el('span', { class: 'mb', text: M.badges(m).join(' · ') }))) : [el('p', { class: 'hint', text: catalog.models.length ? 'No matching models.' : 'Models load once a Venice key is added.' })]));
+    list.replaceChildren(...(ms.length ? ms.map(m => el('button', { type: 'button', class: `model${m.id === cur ? ' on' : ''}`, onclick: () => done(m, type) }, el('b', { text: M.modelName(m) }), el('span', { class: 'mp', text: M.price(m) }), el('span', { class: 'mb', text: M.badges(m).join(' · ') }))) : [el('p', { class: 'hint', text: catalog.models.length ? 'No matching models.' : 'Models load once a Venice key is added.' })]));
   };
-  show(); if (!tap.matches) find.focus();
+  show(); return el('div', {}, switchable && tabs, find, list);
 }
 function field(f, p, changed) {
   const set = (v) => { if (v === '' || v === false || v == null) delete p[f.k]; else p[f.k] = v; saveSettings(); changed?.(); };
@@ -363,6 +381,7 @@ function tune(m) {
   show();
 }
 function openSettings() {
+  side(false);
   if ($('dialog[data-settings]')) return;
   const body = el('div', { class: 'settings' }), d = dialog('Settings', body); d.dataset.settings = '1';
   const pick = (label, k, opts, hint, cast = String) => el('div', { class: 'field' }, el('label', { for: `s_${k}`, text: label }), el('select', { id: `s_${k}`, onchange: e => { settings[k] = cast(e.target.value); saveSettings(); theme(); drawComposer(); } }, opts.map(([v, l]) => el('option', { value: v, text: l, selected: String(settings[k]) === String(v) }))), hint && el('small', { text: hint }));
@@ -380,12 +399,13 @@ function openSettings() {
       check('Private models only', 'privateOnly', 'Skips models hosted by outside providers. Music and some video have no private option.'), check('Blur adult images', 'safeMode', 'Venice’s safe mode.')),
       el('section', {}, el('h3', { text: 'Shared links' }), settings.shares.length ? el('ul', { class: 'links' }, settings.shares.map(s => el('li', {}, el('a', { href: `/s/${s.id}`, target: '_blank', rel: 'noopener', text: s.title }), button('Remove', null, async () => { try { await api(`/api/shares/${s.id}`, { method: 'DELETE', headers: { 'x-share-token': s.token } }); } catch (e) { if (e.status !== 404) return toast(e.message, 'err'); } settings.shares = settings.shares.filter(x => x !== s); saveSettings(); show(); toast('Link removed'); }, 'btn small')))) : el('p', { class: 'hint', text: 'Links you create will be listed here.' })),
       el('section', {}, el('h3', { text: 'App' }), el('div', { class: 'fields' }, pick('Appearance', 'theme', [['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']])),
-        el('div', { class: 'row' }, el('a', { class: 'btn', href: '/studio/', text: 'Open classic studio' }), button('Delete all chats', null, async () => { if (!await confirmBox('Delete all chats?', 'Every chat and file will be removed from this browser. This can’t be undone.', 'Delete all')) return; for (const c of chats.values()) { const t = running(c); if (t?.runId) R.stop(t).catch(() => {}); } saving.forEach(clearTimeout); chats.clear(); await db.clear('chats'); await db.clear('blobs'); d.close(); newChat(); }))));
+        el('div', { class: 'row' }, el('a', { class: 'btn', href: '/studio/', text: 'Open classic studio' }), button('Delete all chats', null, async () => { if (!await confirmBox('Delete all chats?', 'Every chat and file will be removed from this browser. This can’t be undone.', 'Delete all')) return; for (const c of chats.values()) { const t = running(c); if (t?.runId) R.stop(t).catch(() => {}); } saving.forEach(t => clearTimeout(t)); chats.clear(); await db.clear('chats'); await db.clear('blobs'); d.close(); newChat(); }))));
     if (account.key) getJson('/api/billing/balance').then(b => { const x = b.balances || {}; bal.textContent = [x.usd != null && `$${(+x.usd).toFixed(2)}`, x.diem != null && `${(+x.diem).toFixed(1)} DIEM`].filter(Boolean).join(' · '); }).catch(() => {});
   };
   show();
 }
 async function openLibrary() {
+  side(false);
   const all = (await db.all('blobs')).filter(b => b.kind !== 'doc').sort((a, b) => b.at - a.at), grid = el('div', { class: 'library' }); let kind = '';
   const seen = new Set(), items = all.filter(b => { const k = b.kind === 'artifact' ? `${b.chatId}${b.handle}` : b.id; if (seen.has(k)) return false; seen.add(k); return true; });
   const tabs = el('div', { class: 'tabs' }), d = dialog('Library', el('div', {}, tabs, grid), { wide: true });
@@ -399,17 +419,26 @@ async function openLibrary() {
 }
 
 // ── start ────────────────────────────────────────────────────────────────────
-const theme = () => { document.documentElement.dataset.theme = settings.theme === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : settings.theme; };
+const theme = () => { document.documentElement.dataset.theme = settings.theme === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : settings.theme; water.theme(document.documentElement.dataset.theme === 'dark'); };
 async function boot2() { await loadCatalog(); draw(); drawComposer(); }
 
-theme(); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
+fillWater($('#water')); theme(); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
 document.querySelectorAll('[data-ic]').forEach(n => { n.innerHTML = icon(n.dataset.ic, +n.dataset.s || 18) + n.innerHTML; });
-$('#new').onclick = () => { newChat(); side(false); };
+$('#new').onclick = $('#new2').onclick = () => { newChat(); side(false); };
 $('#library').onclick = openLibrary; $('#settings').onclick = openSettings; $('#shareChat').onclick = shareChat;
 $('#menu').onclick = () => (isMobile() ? side(true) : document.body.classList.toggle('side-hidden')); $('#shade').onclick = () => side(false);
-$('#find').oninput = drawSide; $('#send').onclick = send; $('#mic').onclick = dictate; $('#input').oninput = grow;
+$('#find').oninput = drawSide; $('#input').oninput = () => { grow(); water.stir(0.16); };
+let held = 0;
+$('#go').onpointerdown = (e) => { water.drop(e.clientX, 1.3); held = 0; if (e.currentTarget.dataset.state === 'talk') { held = Date.now(); dictate(); } };
+$('#go').onpointerup = () => { if (held && Date.now() - held > 500 && recorder) recorder.stop(); }; // hold to talk, or tap to start and tap to finish
+$('#go').onclick = (e) => { const st = e.currentTarget.dataset.state; if (held) { held = 0; return; } if (st === 'send') { buzz(); send(); } else if (st === 'stop') { buzz(16); stopRun(); } else dictate(); };
+new ResizeObserver(() => tide()).observe($('#dock')); addEventListener('resize', () => tide());
+document.addEventListener('pointerdown', e => { if (e.clientY > $('#dock').getBoundingClientRect().top && !e.target.closest('#go, dialog, #panel, #side')) water.drop(e.clientX, 0.6); });
+// swipe right for chats, left to put them away
+let sx = null, sy = 0;
+document.addEventListener('touchstart', e => { const t = e.touches[0]; sx = e.touches.length === 1 && isMobile() && !e.target.closest('dialog, #panel, .outs, .table, pre, input, textarea') ? t.clientX : null; sy = t.clientY; }, { passive: true });
+document.addEventListener('touchend', e => { if (sx == null) return; const t = e.changedTouches[0], dx = t.clientX - sx; if (Math.abs(dx) > 70 && Math.abs(dx) > 2.2 * Math.abs(t.clientY - sy)) side(dx > 0); sx = null; }, { passive: true });
 $('#attach').onclick = () => $('#file').click(); $('#file').onchange = (e) => { addFiles([...e.target.files]); e.target.value = ''; };
-$('#mode').onclick = (e) => { const m = e.target.closest('button')?.dataset.m; if (m && m !== settings.mode) { settings.mode = m; saveSettings(); drawComposer(); if (!chat.turns.length) draw(); } };
 $('#input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !tap.matches) { e.preventDefault(); send(); } };
 $('#input').onpaste = (e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles([...e.clipboardData.files]); } };
 document.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); document.body.classList.add('drop'); } });

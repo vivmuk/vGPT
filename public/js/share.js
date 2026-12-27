@@ -26,7 +26,7 @@ try {
       const media = (h) => (newest.has(h) ? `/f/${newest.get(h)}` : null);
       view.append(el('div', { class: `turn ${t.role}` }, t.parts.map((p) => {
         if (p.file) { const f = byId.get(p.id); return f && fileCard(f, io, { actions: [iconButton('Download', 'download', () => save(f))], onOpen: () => window.open(src(f), '_blank', 'noopener') }); }
-        return p.text && (t.role === 'user' ? el('div', { class: 'bubble', text: p.text }) : el('div', { class: 'prose', html: md(p.text.replace(/\^(\d+(,\s*\d+)*)\^/g, ''), media) }));
+        return p.text && (t.role === 'user' ? el('p', { class: `ask${p.text.length > 180 ? ' long' : p.text.length > 70 ? ' mid' : ''}`, text: p.text }) : el('div', { class: 'prose', html: md(p.text.replace(/\^(\d+(,\s*\d+)*)\^/g, ''), media) }));
       })));
     }
   }

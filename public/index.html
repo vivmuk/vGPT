@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>vGPT</title>
   <meta name="description" content="One chat that researches, writes, builds, draws, films, composes and speaks, powered by Venice AI.">
-  <meta name="theme-color" content="#F4F6F5" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0E1514" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F2F1F5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#07080F" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <link rel="icon" href="/icons/favicon-32x32.png" sizes="32x32">
@@ -14,10 +14,11 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Anybody:wdth,wght@50..150,300..800&family=Hanken+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
+  <canvas id="water" aria-hidden="true"></canvas>
   <aside id="side" aria-label="Chats">
     <div class="brand"><img src="/icons/favicon-32x32.png" alt="" width="24" height="24"><b>vGPT</b></div>
     <button id="new" class="nav" type="button" data-ic="compose">New chat</button>
@@ -31,7 +32,8 @@
     <header id="top">
       <button id="menu" class="icon-btn" type="button" aria-label="Show or hide chats" data-ic="menu"></button>
       <h2 id="title"></h2>
-      <button id="shareChat" class="btn quiet" type="button" data-ic="share" data-s="16" hidden>Share</button>
+      <button id="shareChat" class="icon-btn" type="button" aria-label="Share chat" title="Share chat" data-ic="share" data-s="20" hidden></button>
+      <button id="new2" class="icon-btn" type="button" aria-label="New chat" title="New chat" data-ic="compose" data-s="20"></button>
     </header>
     <div id="thread" tabindex="-1"><div id="turns"></div></div>
     <div id="dock">
@@ -42,14 +44,9 @@
         <div class="tools">
           <button id="attach" class="icon-btn" type="button" aria-label="Attach files" title="Attach files" data-ic="plus"></button>
           <input id="file" type="file" multiple hidden accept="image/*,video/*,audio/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.json,.html,.js,.ts,.py">
-          <div id="mode" class="seg" role="group" aria-label="Chat mode">
-            <button type="button" data-m="agent" title="Plans the work and picks models for you">Agent</button>
-            <button type="button" data-m="direct" title="Talk to one model you choose">Direct</button>
-          </div>
           <div id="opts"></div>
           <span class="grow"></span>
-          <button id="mic" class="icon-btn" type="button" aria-label="Dictate" title="Dictate" data-ic="mic"></button>
-          <button id="send" class="icon-btn send" type="button" aria-label="Send" data-ic="up"></button>
+          <button id="go" type="button"></button>
         </div>
       </div>
     </div>

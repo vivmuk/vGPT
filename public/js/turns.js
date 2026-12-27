@@ -16,6 +16,12 @@ const TOOLS = {
   read_file: ['doc', 'Reading file', 'Read file', a => a.file], create_artifact: ['artifact', 'Building', 'Built', a => a.title], edit_artifact: ['artifact', 'Revising', 'Revised', a => `${a.edits || ''} ${a.edits === 1 ? 'change' : 'changes'}`],
   list_models: ['list', 'Checking models', 'Checked models', a => a.type],
 };
+const FAMILY = { generate_image: 'make', edit_image: 'make', process_image: 'make', generate_video: 'make', generate_music: 'make', text_to_speech: 'make', create_artifact: 'build', edit_artifact: 'build', delegate: 'build' };
+const family = (b) => FAMILY[b.name] || 'find';
+// One stroke per tool call. Height is how long it took, colour is the kind of work.
+const trace = (tools) => tools.map(b => el('i', { class: `${family(b)} ${b.status}`, style: `height:${b.status === 'running' ? 20 : Math.round(5 + Math.min(15, Math.log2(1 + (b.ms || 0) / 400) * 2.6))}px` }));
+// The sentence the model is on right now, so waiting shows real progress.
+const thought = (blocks) => { const b = blocks.at(-1); if (b?.t !== 'reason') return ''; const s = b.text.replace(/[*#`]/g, '').split(/(?<=[.!?:])\s+|\n+/).map(x => x.trim()).filter(x => /^\p{Lu}[^{}<>=;|]{18,}$/u.test(x)); return (s.length > 1 ? s.at(-2) : s[0] || '').slice(0, 160); };
 const text = (t) => t.blocks.filter(b => b.t === 'text').map(b => b.text).join('\n\n').trim();
 export { text as turnText };
 
@@ -29,7 +35,7 @@ function toolRow(b, ctx) {
   if (b.text) more.push(el('div', { class: 'prose small', html: md(b.text) }));
   if (b.error) more.push(el('p', { class: 'why', text: b.error }));
   if (b.args?.prompt && !b.error) more.push(el('p', { class: 'why', text: b.args.prompt }));
-  const line = [el('span', { class: 'node', html: icon(ic, 15) }), el('span', { class: 'what' }, el('b', { text: title }), ' ', el('span', { text: detail(b.args || {}) })),
+  const line = [el('span', { class: `node ${family(b)}`, html: icon(ic, 16) }), el('span', { class: 'what' }, el('b', { text: title }), ' ', el('span', { text: detail(b.args || {}) })),
     el('span', { class: 'meta', text: run ? (b.f != null ? `${Math.round(b.f * 100)}%` : '') : [b.model, b.ms > 1500 && secs(b.ms)].filter(Boolean).join(' · ') })];
   const row = more.length ? el('details', { class: `tool ${b.status}`, open: (run && b.subs) || ctx.openRows.has(b) }, el('summary', {}, line), more) : el('div', { class: `tool ${b.status}` }, el('div', { class: 'line' }, line));
   if (more.length) row.addEventListener('toggle', () => (row.open ? ctx.openRows.add(b) : ctx.openRows.delete(b)));
@@ -49,8 +55,8 @@ const planNode = (b) => el('ol', { class: 'plan', 'aria-label': 'Plan' }, b.step
 
 // Groups consecutive work into one collapsible trail; anything made stays visible beneath it.
 function group(ctx, turn) {
-  const label = el('span', { class: 'gl' }), rows = el('div', { class: 'rows' }), outs = el('div', { class: 'outs' }), asks = el('div', {});
-  const det = el('details', { class: 'trail', open: true }, el('summary', {}, el('span', { class: 'chev', html: icon('down', 15) }), label), rows);
+  const label = el('span', { class: 'gl' }), marks = el('span', { class: 'trace', 'aria-hidden': 'true' }), rows = el('div', { class: 'rows' }), outs = el('div', { class: 'outs' }), asks = el('div', {});
+  const det = el('details', { class: 'trail', open: true }, el('summary', {}, marks, label, el('span', { class: 'chev', html: icon('down', 15) })), rows);
   let auto = true; det.querySelector('summary').addEventListener('click', () => { auto = false; });
   const node = el('div', { class: 'group' }, det, asks, outs), cache = new Map(), made = new Map(), waiting = new Map();
   return {
@@ -81,7 +87,8 @@ function group(ctx, turn) {
       }
       const tools = blocks.filter(b => b.t === 'tool'), busy = tools.filter(b => b.status === 'running');
       const names = busy.length === 1 ? `${TOOLS[busy[0].name]?.[1] || 'Working'} ${TOOLS[busy[0].name]?.[3](busy[0].args || {}) || ''}` : busy.length ? `Running ${busy.length} tools` : '';
-      label.textContent = live ? names || (tools.length ? 'Working' : 'Thinking') : tools.length ? `Used ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}${tools.some(t => t.status === 'failed') ? `, ${tools.filter(t => t.status === 'failed').length} failed` : ''}` : 'Thought it through';
+      marks.replaceChildren(...trace(tools)); marks.hidden = !tools.length;
+      label.textContent = live ? names || thought(blocks) || (tools.length ? 'Working' : 'Thinking') : tools.length ? `${tools.length} tool ${tools.length === 1 ? 'call' : 'calls'}${tools.some(t => t.status === 'failed') ? `, ${tools.filter(t => t.status === 'failed').length} failed` : ''}` : 'Thought it through';
       det.classList.toggle('live', live);
       if (auto) det.open = live && tools.length > 0;
       outs.classList.toggle('multi', [...made.values()].length > 1 && [...outs.children].every(n => n.classList.contains('image')));
@@ -91,7 +98,7 @@ function group(ctx, turn) {
 
 export function userTurn(t, ctx) {
   const files = (t.files || []).map(h => ctx.chat.files[h]).filter(Boolean);
-  return el('div', { class: 'turn user' }, files.length > 0 && el('div', { class: 'sent' }, files.map(f => ctx.thumb(f))), t.text && el('div', { class: 'bubble', text: t.text }));
+  return el('div', { class: 'turn user' }, files.length > 0 && el('div', { class: 'sent' }, files.map(f => ctx.thumb(f))), t.text && el('p', { class: `ask${t.text.length > 180 ? ' long' : t.text.length > 70 ? ' mid' : ''}`, text: t.text }));
 }
 
 export function assistantTurn(t, ctx) {
@@ -118,7 +125,7 @@ export function assistantTurn(t, ctx) {
       }
       if (p.g) p.g.sync(s.blocks, isLast);
       else if (s.kind === 'text') { p.n.classList.toggle('typing', isLast); if (p.v !== b.v || p.src !== t.sources) { p.v = b.v; p.src = t.sources; p.n.innerHTML = cite(md(b.text, h => ctx.serverUrl(h))); } }
-      else if (p.v !== b.v || !p.n.childNodes.length) { p.v = b.v; p.n.replaceChildren(s.kind === 'plan' ? planNode(b) : el('div', { class: 'bubble', text: b.text })); }
+      else if (p.v !== b.v || !p.n.childNodes.length) { p.v = b.v; p.n.replaceChildren(s.kind === 'plan' ? planNode(b) : el('p', { class: 'ask mid', text: b.text })); }
     });
     while (parts.length > segs.length) parts.pop().n.remove();
     let w = node.querySelector(':scope > .waiting');

@@ -8,6 +8,7 @@ const touch = (b) => { b.v = (b.v || 0) + 1; return b; };
 export function apply(turn, ev, chat) {
   if (ev.n < (turn.next || 0)) return;
   turn.next = ev.n + 1;
+  if (ev.type !== 'draft') turn.draft = null;
   const B = turn.blocks, tool = (id) => B.findLast(b => b.t === 'tool' && b.id === id);
   switch (ev.type) {
     case 'route': turn.model = ev.modelName; turn.tier = ev.tier; if (ev.title && !chat.named) { chat.title = ev.title; chat.named = true; } break;
@@ -29,6 +30,7 @@ export function apply(turn, ev, chat) {
     case 'approval_done': { const b = B.find(x => x.approval?.id === ev.id); if (b) { delete b.approval; touch(b); } break; }
     case 'steered': B.push({ t: 'steer', text: ev.text }); if (turn.queued) turn.queued = turn.queued.filter(q => q !== ev.text); break;
     case 'step': turn.steps = ev.used; turn.max = ev.max; break;
+    case 'draft': turn.draft = ev; break;
     case 'cost': turn.cost = ev.usd; break;
     case 'limit': B.push({ t: 'note', text: ev.why === 'steps' ? 'Tool call limit reached. Wrapping up.' : 'Spending limit reached. Wrapping up.' }); break;
     case 'fallback': turn.model = ev.to; B.push({ t: 'note', text: `${ev.from} was unavailable, so ${ev.to} took over.` }); break;

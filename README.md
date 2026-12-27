@@ -72,7 +72,8 @@ lib/
   store.js           Working files and shares on disk
   routes.js          /api/agent/*, /api/files, /api/shares, /f/:id, /s/:id
 public/
-  index.html, css/, js/   The app. Plain ES modules, no build step
+  index.html, css/, js/   The app. Mobile first, plain ES modules, no build step
+  js/water.js             The lagoon (WebGL). Its level shows how far a run has gone
   share.html              Public page for shared links
   studio/                 The previous interface, still available at /studio/
 test/                Agent tests and the mock Venice API

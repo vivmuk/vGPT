@@ -66,7 +66,13 @@ export function download(blob, name) {
 export function dialog(title, body, { wide } = {}) {
   const d = el('dialog', { class: `dlg${wide ? ' wide' : ''}`, 'aria-label': title },
     el('header', {}, el('h2', { text: title }), iconButton('Close', 'x', () => d.close())), el('div', { class: 'dlg-body' }, body));
+  d.prepend(el('div', { class: 'grab', 'aria-hidden': 'true' }));
   d.addEventListener('click', e => { if (e.target === d) d.close(); });
+  let y0 = null, dy = 0; // drag the top of a sheet down to dismiss it
+  d.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse' && e.target.closest('.grab, .dlg > header') && !e.target.closest('button')) { y0 = e.clientY; d.setPointerCapture(e.pointerId); d.style.transition = 'none'; } });
+  d.addEventListener('pointermove', e => { if (y0 != null) { dy = Math.max(0, e.clientY - y0); d.style.transform = `translateY(${dy}px)`; } });
+  const drop = () => { if (y0 == null) return; y0 = null; d.style.transition = ''; if (dy > 90) d.close(); else d.style.transform = ''; dy = 0; };
+  d.addEventListener('pointerup', drop); d.addEventListener('pointercancel', drop);
   d.addEventListener('close', () => d.remove());
   document.body.append(d); d.showModal();
   return d;
