@@ -1,0 +1,460 @@
+import { $, el, icon, button, iconButton, toast, copy, download, dialog, confirmBox, usd, newId, fill } from './util.js';
+import { settings, saveSettings, account, setAccount, api, getJson, postJson, db, keepFile, blobOf, urlOf, ensureServed, withFiles, catalog, loadCatalog } from './data.js';
+import * as M from './models.js';
+import * as R from './run.js';
+import { userTurn, assistantTurn, turnText } from './turns.js';
+import { water, fill as fillWater, swell } from './water.js';
+import { fileCard, artifactBody, mediaBody, fileName, kindLabel } from './cards.js';
+
+const REF = 'https://venice.ai/chat?ref=yN8qqI', FREE = 5;
+const chats = new Map();          // every chat, loaded once
+let chat, views = new Map(), draft = [], ctx, panel = null, recorder = null;
+const isMobile = () => matchMedia('(max-width: 899px)').matches;
+const tap = matchMedia('(pointer: coarse)');
+
+// ── chats ────────────────────────────────────────────────────────────────────
+const blank = () => ({ id: newId(), title: 'New chat', at: Date.now(), turns: [], files: {} });
+const saving = new Map();
+function save(c, soon) {
+  c.at = c.at || Date.now();
+  clearTimeout(saving.get(c.id));
+  const go = () => { saving.delete(c.id); if (chats.has(c.id)) db.put('chats', JSON.parse(JSON.stringify(c))).catch(e => { console.error(e); toast('This browser is out of storage, so the chat isn’t being saved.', 'err'); }); };
+  if (soon) saving.set(c.id, setTimeout(go, 1200)); else go();
+}
+const running = (c = chat) => c.turns.find(t => t.status === 'running');
+
+function openChat(c) {
+  chat = c; views = new Map(); draft = []; closePanel();
+  try { sessionStorage.setItem('chat', c.id); } catch {}
+  ctx = {
+    get chat() { return c; }, openRows: new Set(), card: (f, old) => cardFor(f, old), thumb,
+    serverUrl: (h) => (c.files[h] ? `/f/${c.files[h].id}` : null),
+    approve: (t, id, ok) => R.approve(t, id, ok).catch(e => toast(e.message, 'err')),
+    isLast: (t) => c.turns.at(-1) === t, settings: () => openSettings(),
+    retry: (t) => { c.turns.pop(); begin(t.mode, t.mode === 'direct' ? { type: t.type, model: M.find(t.modelId) } : {}); },
+    compare: (t) => pickModel(t.type, (m) => begin('direct', { type: t.type, model: m })),
+  };
+  draw(); drawSide(); drawComposer();
+  $('#thread').scrollTop = c.turns.length ? $('#thread').scrollHeight : 0;
+  if (!tap.matches) $('#input').focus();
+}
+
+function draw() {
+  $('#title').textContent = chat.turns.length ? chat.title : '';
+  $('#shareChat').hidden = !chat.turns.some(t => t.role === 'assistant' && t.status !== 'running');
+  const list = $('#turns');
+  if (!chat.turns.length) { list.replaceChildren(welcome()); views.clear(); return; }
+  list.querySelector('.welcome')?.remove();
+  for (const [t, v] of views) if (!chat.turns.includes(t)) { v.node.remove(); views.delete(t); }
+  for (const t of chat.turns) {
+    let v = views.get(t);
+    if (!v) { v = t.role === 'user' ? { node: userTurn(t, ctx), sync() {} } : assistantTurn(t, ctx); views.set(t, v); list.append(v.node); } else v.sync();
+  }
+}
+let frame = 0;
+function refresh(c) {
+  save(c, true);
+  if (c.title !== c.shown) { Object.defineProperty(c, 'shown', { value: c.title, writable: true, configurable: true }); drawSide(); }
+  if (c !== chat) { drawSide(); return; }
+  frame ||= requestAnimationFrame(() => {
+    frame = 0; const s = $('#thread'), pinned = s.scrollHeight - s.scrollTop - s.clientHeight < 90;
+    draw(); drawRunbar(); tide(c);
+    if (pinned) s.scrollTop = s.scrollHeight;
+  });
+}
+
+const STARTERS = [
+  ['globe', 'Research', 'Find the best e-bikes under $2,000, read the reviews, and build me a comparison page with a clear pick.'],
+  ['artifact', 'Build', 'Build a polished snake game I can play on my phone and share with friends.'],
+  ['audio', 'Story', 'Write a 60-second bedtime story about a lighthouse, illustrate it, and narrate it aloud.'],
+  ['video', 'Brand', 'Design a logo for a coffee cart called Slow Tide, then animate it into a 5-second clip.'],
+];
+function welcome() {
+  const noKey = catalog.ready && !account.key && !catalog.shared;
+  const h = el('h1'); swell(h, noKey ? ['Connect', 'Venice'] : ['What should', 'we make?']);
+  return el('div', { class: 'welcome' }, h,
+    noKey ? keyForm() : el('p', { text: settings.mode === 'agent' ? 'Ask for anything. vGPT plans the work and picks the right Venice model for each part.' : 'Talk to any Venice model directly, with its full set of controls.' }),
+    catalog.error && el('div', { class: 'error' }, el('p', { text: `The model list didn’t load. ${catalog.error.message}` }), button('Try again', 'retry', boot2)),
+    !noKey && settings.mode === 'agent' && el('div', { class: 'starters' }, STARTERS.map(([, h, t]) => el('button', { type: 'button', onclick: (e) => { water.drop(e.clientX, 1); $('#input').value = t; grow(); $('#input').focus(); } }, el('b', { text: h }), el('span', { text: t })))));
+}
+function keyForm(done) {
+  const i = el('input', { type: 'password', placeholder: 'Venice API key', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Venice API key' });
+  return el('form', { class: 'keyform', onsubmit: async (e) => { e.preventDefault(); if (!i.value.trim()) return; setAccount({ key: i.value.trim() }); await boot2(); if (catalog.error) toast(catalog.error.message, 'err'); else toast('Key saved'); done?.(); } },
+    el('div', { class: 'row' }, i, el('button', { class: 'btn primary', type: 'submit', text: 'Save key' })),
+    el('p', { class: 'hint' }, 'Kept in this browser, and used by the server only while it works for you. ', el('a', { href: REF, target: '_blank', rel: 'noopener', text: 'Get a key from Venice' })));
+}
+
+// ── sidebar ──────────────────────────────────────────────────────────────────
+function drawSide() {
+  const list = [...chats.values()].filter(c => c.turns.length).sort((a, b) => b.at - a.at), f = ($('#find').value || '').toLowerCase();
+  const day = (t) => { const d = Math.floor((new Date().setHours(24, 0, 0, 0) - t) / 864e5); return d < 1 ? 'Today' : d < 2 ? 'Yesterday' : d < 8 ? 'This week' : 'Earlier'; };
+  let head = ''; const out = [];
+  for (const c of list) {
+    if (f && !c.title.toLowerCase().includes(f) && !c.turns.some(t => t.role === 'user' && t.text.toLowerCase().includes(f))) continue;
+    if (day(c.at) !== head) out.push(el('h3', { text: head = day(c.at) }));
+    out.push(el('div', { class: `chat${c === chat ? ' on' : ''}${running(c) ? ' live' : ''}` }, el('button', { type: 'button', class: 'open', 'aria-current': c === chat ? 'page' : null, onclick: () => { openChat(c); side(false); } }, c.title),
+      iconButton(`Delete ${c.title}`, 'trash', async () => { if (await confirmBox('Delete this chat?', 'The chat and everything made in it will be removed from this browser. Shared links keep working.', 'Delete')) remove(c); })));
+  }
+  $('#chats').replaceChildren(...(out.length ? out : [el('p', { class: 'hint', text: f ? 'No matching chats.' : 'Your chats will appear here.' })]));
+}
+async function remove(c) {
+  const t = running(c); if (t?.runId) R.stop(t).catch(() => {});
+  chats.delete(c.id); clearTimeout(saving.get(c.id)); await db.del('chats', c.id);
+  for (const b of await db.all('blobs')) if (b.chatId === c.id) await db.del('blobs', b.id);
+  if (c === chat) newChat(); else drawSide();
+}
+const newChat = () => { const c = blank(); chats.set(c.id, c); openChat(c); };
+const side = (open) => document.body.classList.toggle('side-open', open);
+
+// ── sending ──────────────────────────────────────────────────────────────────
+function allowed() {
+  if (!account.key && !catalog.shared) { openSettings(); toast('Add a Venice key to start.', 'err'); return false; }
+  if (!account.key && settings.mode === 'direct') {
+    if (account.freeUses >= FREE) { openSettings(); toast('You’ve used your free messages. Add a Venice key to continue.', 'err'); return false; }
+    setAccount({ freeUses: account.freeUses + 1 });
+  }
+  return true;
+}
+async function send() {
+  const input = $('#input'), text = input.value.trim(), live = running();
+  if (live) {
+    if (live.mode !== 'agent' || !text) return;
+    if (draft.length) return toast('Files can be added once this run finishes.', 'err');
+    input.value = ''; grow(); (live.queued ||= []).push(text); drawRunbar();
+    try { await R.steer(live, text); } catch (e) { live.queued = live.queued.filter(q => q !== text); input.value = text; grow(); drawRunbar(); toast(e.message, 'err'); }
+    return;
+  }
+  if (!text && !draft.length) return;
+  const type = settings.direct.type;
+  if (settings.mode === 'direct') {
+    const n = (k) => draft.filter(d => d.kind === k).length, m = M.current(type);
+    const need = !m ? `No ${M.typeInfo(type).label.toLowerCase()} models are available with this key.` : type === 'inpaint' && !n('image') ? 'Attach the image you want to edit.' : type === 'asr' && !n('audio') && !n('video') ? 'Attach an audio or video file to transcribe.'
+      : type === 'video' && M.spec(m).constraints?.model_type === 'image-to-video' && !n('image') ? 'This model animates an image. Attach one, or choose a text-to-video model.' : type !== 'asr' && !text ? 'Describe what you want.'
+      : type === 'text' && n('image') && !M.caps(m).supportsVision ? `${M.modelName(m)} can’t see images. Choose a model with vision.` : '';
+    if (need) return toast(need, 'err');
+  }
+  if (!allowed()) return;
+  const handles = [];
+  for (const d of draft) {
+    const p = { image: 'img', video: 'vid', audio: 'aud', doc: 'doc' }[d.kind];
+    if (d.rec) { handles.push(d.rec.handle); continue; } // already part of this chat
+    const n = Math.max(0, ...Object.keys(chat.files).filter(h => h.startsWith(p)).map(h => +h.split('_')[1])) + 1;
+    const rec = { handle: `${p}_${n}`, kind: d.kind, id: newId(), mime: d.mime, name: d.name, size: d.blob.size };
+    chat.files[rec.handle] = rec; handles.push(rec.handle);
+    try { await keepFile(rec, chat.id, d.blob); } catch { delete chat.files[rec.handle]; return toast('This browser couldn’t store that file.', 'err'); }
+  }
+  if (!chat.turns.length) chat.title = (text || draft[0].name || 'Files').replace(/\s+/g, ' ').slice(0, 60);
+  chat.turns.push({ role: 'user', id: newId(), text, files: handles });
+  draft = []; input.value = ''; grow(); chat.at = Date.now();
+  begin(settings.mode, settings.mode === 'direct' ? { type, model: M.current(type) } : {});
+}
+
+const agentHistory = (c) => {
+  const out = [];
+  c.turns.forEach((t, i) => {
+    if (t.status === 'running') return;
+    if (t.role === 'user') out.push({ role: 'user', content: t.text, files: t.files });
+    else if (c.turns[i + 1]?.role !== 'assistant') { // when models were compared, keep the last answer
+      const made = t.blocks.flatMap(b => b.recs || []).map(f => f.title || f.prompt).filter(Boolean);
+      out.push({ role: 'assistant', content: turnText(t) || (made.length ? `Made: ${made.join('; ').slice(0, 500)}` : 'No answer was given: the run stopped early.') });
+    }
+  });
+  return out;
+};
+const b64 = (blob, mime) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.replace(/^data:[^,]*/, `data:${mime};base64`)); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
+async function directHistory(c, m) {
+  const cap = M.caps(m), out = []; let images = 0;
+  for (const h of agentHistory(c).reverse()) {
+    if (h.role === 'assistant' || !h.files?.length) { out.unshift({ role: h.role, content: h.content }); continue; }
+    const parts = h.content ? [{ type: 'text', text: h.content }] : [];
+    for (const f of h.files.map(x => c.files[x]).filter(Boolean)) {
+      const data = async () => b64(await blobOf(f), f.mime);
+      if (f.kind === 'image') { if (cap.supportsVision && images < (cap.supportsMultipleImages ? Math.min(cap.maxImages || 10, 10) : 1)) { images++; parts.push({ type: 'image_url', image_url: { url: await data() } }); } }
+      else if (f.kind === 'video') { if (!cap.supportsVideoInput) throw new Error(`${M.modelName(m)} can’t watch video. Choose a model with video input.`); parts.push({ type: 'video_url', video_url: { url: await data() } }); }
+      else if (f.kind === 'audio') { if (!cap.supportsAudioInput) throw new Error(`${M.modelName(m)} can’t hear audio. Choose a model with audio input, or Transcribe it first.`); parts.push({ type: 'input_audio', input_audio: { data: (await data()).split(',')[1], format: { 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/ogg': 'ogg', 'audio/flac': 'flac', 'audio/aac': 'aac' }[f.mime] || 'wav' } }); }
+      else parts.push({ type: 'file', file: { file_data: await data(), filename: f.name } });
+    }
+    out.unshift({ role: 'user', content: parts });
+  }
+  return out;
+}
+
+async function begin(mode, { type, model } = {}) {
+  const c = chat, t = { role: 'assistant', id: newId(), mode, type, status: 'running', blocks: [], next: 0 };
+  if (mode === 'direct') { t.model = M.modelName(model); t.modelId = model?.id; }
+  c.turns.push(t); draw(); drawSide(); drawComposer(); $('#thread').scrollTop = $('#thread').scrollHeight;
+  const user = c.turns.findLast(x => x.role === 'user');
+  try {
+    if (mode === 'direct' && type === 'text') {
+      t.abort = new AbortController(); Object.defineProperty(t, 'abort', { enumerable: false });
+      await R.streamChat(t, M.chatBody(model, await directHistory(c, model)), () => refresh(c), t.abort.signal);
+      t.status = 'done';
+    } else {
+      const { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode } = settings;
+      const opts = { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode };
+      await R.start(t, c, mode === 'direct' ? { settings: opts, direct: { tool: model.type === 'upscale' ? 'process_image' : M.typeInfo(type).tool, args: M.mediaArgs(model, user.text, user.files) } } : { settings: opts, messages: agentHistory(c) });
+      save(c); refresh(c);
+      await R.follow(t, c, () => refresh(c));
+      if (mode === 'direct') for (const b of t.blocks) if (b.t === 'tool' && b.name === 'transcribe_audio' && b.text) { t.blocks.push({ t: 'text', text: b.text }); delete b.text; b.v++; }
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') t.status = 'stopped'; else { t.status = 'error'; t.error = { message: e.message, code: e.code || (e.status === 401 ? 'key' : e.status === 402 ? 'credits' : undefined) }; }
+  }
+  settle(c, t);
+}
+function settle(c, t) {
+  if (t.status === 'running') t.status = 'error';
+  c.at = Date.now(); save(c); drawSide();
+  if (c === chat) { refresh(c); drawComposer(); }
+  if (c === chat) { water.stir(0.7); buzz([10, 60, 10]); }
+  if (document.hidden && t.status === 'done') { document.title = `Done: ${c.title}`; addEventListener('focus', () => { document.title = 'vGPT'; }, { once: true }); }
+}
+const stopRun = () => { const t = running(); if (!t) return; if (t.abort) t.abort.abort(); else if (t.runId) R.stop(t).catch(e => toast(e.message, 'err')); };
+
+// ── composer ─────────────────────────────────────────────────────────────────
+const buzz = (n = 8) => { try { navigator.vibrate?.(n); } catch {} };
+function grow() {
+  const i = $('#input'); i.style.height = 'auto'; i.style.height = `${Math.min(i.scrollHeight, innerHeight * 0.35)}px`;
+  // One button that is always the next sensible thing: talk, send, or stop.
+  const live = running(), has = i.value.trim() || draft.length, state = recorder ? 'rec' : live && !(live.mode === 'agent' && i.value.trim()) ? 'stop' : has ? 'send' : 'talk', b = $('#go');
+  if (b.dataset.state !== state) { b.dataset.state = state; b.innerHTML = icon({ rec: 'stop', stop: 'stop', send: 'up', talk: 'mic' }[state], 24); b.setAttribute('aria-label', { rec: 'Finish dictating', stop: 'Stop', send: live ? 'Send to the running agent' : 'Send', talk: 'Dictate' }[state]); }
+  tide();
+}
+const calm = { steps: new WeakMap() };
+function tide(c = chat) {
+  const t = c && running(c), dock = $('#dock').getBoundingClientRect(), used = t ? (t.mode === 'agent' ? (t.steps || 0) / (t.max || settings.maxSteps) : 0.12) : 0;
+  water.level(dock.top + 6 - (t ? 26 + used * innerHeight * 0.5 : 0));
+  water.mood(recorder ? 0.12 : t ? 0.3 : 0.06);
+  if (t && (calm.steps.get(t) || 0) < (t.steps || 0)) { calm.steps.set(t, t.steps); water.drop(innerWidth * (0.2 + 0.6 * Math.random()), 0.9); }
+}
+function drawRunbar() {
+  const t = running(), bar = $('#runbar');
+  bar.hidden = !t; if (!t) return;
+  const agent = t.mode === 'agent', plan = t.blocks.find(b => b.t === 'plan')?.steps, now = plan?.find(s => s.status === 'active');
+  fill(bar, el('b', { text: t.offline ? 'Reconnecting. The run is still going.' : (t.draft && /artifact/.test(t.draft.name) ? `Writing ${t.draft.title || 'the page'}, ${t.draft.lines} lines` : '') || now?.title || (agent ? 'Working on it' : `${t.model} is working`) }),
+    t.queued?.length ? el('span', { text: `Next: ${t.queued.at(-1)}` }) : agent && el('span', { class: 'num', text: `${t.steps || 0} of ${t.max || settings.maxSteps}${t.cost ? `, ${usd(t.cost)}` : ''}` }));
+}
+function drawComposer() {
+  const agent = settings.mode === 'agent', live = running(), type = settings.direct.type, m = M.current(type), set = !agent && m ? M.active(m).length : 0;
+  fill($('#opts'),
+    el('button', { type: 'button', class: 'pick', 'aria-haspopup': 'dialog', onclick: openMode }, el('b', { text: agent ? 'Agent' : M.modelName(m) }), el('span', { text: agent ? `${settings.maxSteps} calls` : M.typeInfo(type).label })),
+    !agent && m && el('button', { type: 'button', class: 'pick tune', onclick: () => tune(m), 'aria-label': `Model settings${set ? `, ${set} changed` : ''}` }, el('span', { class: 'ic', html: icon('gear', 18) }), set > 0 && el('b', { text: set })));
+  $('#input').placeholder = live ? (live.mode === 'agent' ? 'Add a detail or change course' : 'Working') : agent ? 'Ask for anything' : { text: 'Message', image: 'Describe an image', inpaint: 'Attach an image, describe the change', video: 'Describe the scene and motion', music: 'Describe the genre and mood', tts: 'Text to speak aloud', asr: 'Attach audio or video' }[type];
+  $('#drafts').replaceChildren(...draft.map((d, i) => el('div', { class: `draft ${d.kind}` }, d.kind === 'image' ? el('img', { src: d.url, alt: '' }) : el('span', { class: 'ic', html: icon(d.kind, 17) }), el('span', { text: d.name }), iconButton(`Remove ${d.name}`, 'x', () => { draft.splice(i, 1); drawComposer(); }))));
+  drawRunbar(); grow();
+}
+function openMode() {
+  const body = el('div', {}), d = dialog('How should vGPT work?', body, { wide: settings.mode === 'direct' });
+  const set = (mode) => { settings.mode = mode; saveSettings(); drawComposer(); if (!chat.turns.length) draw(); };
+  const show = () => {
+    const agent = settings.mode === 'agent', tab = (l, m) => el('button', { type: 'button', 'aria-pressed': String(settings.mode === m), 'data-m': m, onclick: () => { set(m); show(); }, text: l });
+    fill(body, el('div', { class: 'seg big', role: 'group', 'aria-label': 'Chat mode' }, tab('Agent', 'agent'), tab('Direct', 'direct')),
+      el('p', { class: 'hint', text: agent ? 'Plans the work and picks every model for you. Choose the most tool calls it can make per request.' : 'You choose one Venice model and control all of its settings.' }),
+      agent ? el('div', { class: 'depths' }, [[20, 'Quick', 'Answers, single images, short lookups'], [50, 'Standard', 'Research, pages, multi-part projects'], [100, 'Deep', 'Long projects with many moving parts']].map(([n, l, h]) => el('button', { type: 'button', 'aria-pressed': String(settings.maxSteps === n), onclick: () => { settings.maxSteps = n; saveSettings(); drawComposer(); buzz(); d.close(); } }, el('span', { class: 'n', text: n }), el('span', {}, el('b', { text: l }), el('small', { text: h }))))) 
+        : modelList(settings.direct.type, (x, ty) => { settings.direct.type = ty; settings.direct.models[ty] = x.id; saveSettings(); drawComposer(); d.close(); }, true));
+  };
+  show();
+}
+
+const SAFE = /^image\/(png|jpeg|webp)$/;
+async function addFiles(list) {
+  for (const f of list) {
+    if (f.size > 100 * 1024 * 1024) { toast(`${f.name} is over 100 MB.`, 'err'); continue; }
+    let blob = f, mime = f.type || { md: 'text/markdown', csv: 'text/csv', json: 'application/json', heic: 'image/heic', txt: 'text/plain' }[f.name.split('.').pop().toLowerCase()] || 'application/octet-stream', name = f.name || 'Pasted file';
+    const kind = mime.startsWith('image/') && mime !== 'image/svg+xml' ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : 'doc';
+    if (kind === 'image' && (!SAFE.test(mime) || f.size > 6e6)) { // convert phone formats, shrink huge photos
+      try {
+        const bmp = await createImageBitmap(f), k = Math.min(1, 3072 / Math.max(bmp.width, bmp.height)), c = el('canvas'); c.width = bmp.width * k; c.height = bmp.height * k; c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+        mime = /png|gif|webp|avif/.test(mime) ? 'image/png' : 'image/jpeg'; blob = await new Promise(r => c.toBlob(r, mime, 0.92));
+      } catch { if (!SAFE.test(mime)) { toast(`This browser can’t open ${name}. Save it as JPEG or PNG first.`, 'err'); continue; } }
+    }
+    draft.push({ kind, blob, mime, name, url: kind === 'image' ? URL.createObjectURL(blob) : null });
+  }
+  drawComposer();
+}
+async function reuse(f) {
+  if (draft.some(d => d.rec === f)) return;
+  draft.push({ kind: f.kind, rec: f, mime: f.mime, name: f.name || f.handle, url: f.kind === 'image' ? await urlOf(f) : null });
+  drawComposer(); $('#input').focus();
+}
+
+async function dictate() {
+  if (recorder) return recorder.stop();
+  const m = M.byType('asr').sort((a, b) => /xai|scribe/.test(b.id) - /xai|scribe/.test(a.id))[0];
+  if (!m) return toast('No transcription model is available with this key.', 'err');
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('This browser can’t record audio.', 'err');
+  let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast('Allow microphone access to dictate.', 'err'); }
+  const parts = [], b = $('#go'); recorder = new MediaRecorder(stream);
+  const ac = new AudioContext(), an = ac.createAnalyser(), buf = new Uint8Array(256); an.fftSize = 512; ac.createMediaStreamSource(stream).connect(an);
+  const hear = () => { if (!recorder) return ac.close(); an.getByteTimeDomainData(buf); water.stir(Math.min(1, buf.reduce((a, v) => Math.max(a, Math.abs(v - 128)), 0) / 55)); requestAnimationFrame(hear); };
+  recorder.ondataavailable = e => e.data.size && parts.push(e.data);
+  recorder.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop()); const mime = recorder.mimeType.split(';')[0]; recorder = null; grow(); b.classList.add('busy');
+    try {
+      const r = await postJson('/api/audio/transcriptions', { audio: await b64(new Blob(parts), mime), filename: `speech.${mime.includes('mp4') ? 'mp4' : mime.includes('ogg') ? 'ogg' : 'webm'}`, model: m.id });
+      if (r.text?.trim()) { const i = $('#input'); i.value = `${i.value} ${r.text}`.trim(); grow(); } else toast('No speech was heard.', 'err');
+    } catch (e) { toast(e.message, 'err'); }
+    b.classList.remove('busy');
+  };
+  recorder.start(); hear(); buzz(); grow();
+}
+
+// ── files, panel, sharing ────────────────────────────────────────────────────
+const io = { url: urlOf, frame: ensureServed, text: async (f) => (await blobOf(f)).text(), media: async (h, id) => urlOf({ ...(chat.files[h] || {}), id }) };
+function thumb(f) {
+  if (f.kind !== 'image') return el('button', { type: 'button', class: 'chip', onclick: () => saveFile(f) }, el('span', { class: 'ic', html: icon(f.kind === 'artifact' ? 'artifact' : f.kind, 16) }), f.title || f.name);
+  const b = el('button', { type: 'button', class: 'thumb', 'aria-label': `Open ${f.name}`, onclick: () => showFile(f) }); urlOf(f).then(src => b.append(el('img', { src, alt: f.name }))).catch(() => { b.textContent = f.name; }); return b;
+}
+const acts = (f) => [f.kind !== 'artifact' && iconButton('Use in next message', 'reuse', () => reuse(f)), iconButton('Share', 'share', () => shareFile(f)), iconButton('Download', 'download', () => saveFile(f)), iconButton('Open', 'expand', () => showFile(f))].filter(Boolean);
+const cardFor = (f, old) => fileCard(f, io, { old, actions: acts(f), onOpen: () => showFile(f) });
+
+async function saveFile(f) {
+  try {
+    let blob = await blobOf(f);
+    if (f.kind === 'artifact' && Object.keys(f.refs || {}).length) { // make the download self-contained
+      let t = await blob.text();
+      for (const [h, id] of Object.entries(f.refs)) { const r = { ...(chat.files[h] || { mime: 'application/octet-stream' }), id }; t = t.replaceAll(new RegExp(`vgpt://${h}(?!\\d)`, 'g'), await b64(await blobOf(r), r.mime)); }
+      blob = new Blob([t], { type: f.mime });
+    }
+    download(blob, f.kind === 'doc' ? f.name : fileName(f));
+  } catch (e) { toast(e.message, 'err'); }
+}
+function closePanel() { panel = null; const p = $('#panel'); p.hidden = true; p.replaceChildren(); document.body.classList.remove('panel-open'); }
+function showFile(f, source = false) {
+  panel = f; const p = $('#panel'), art = f.kind === 'artifact';
+  const tab = (l, s) => el('button', { type: 'button', 'aria-pressed': String(source === s), onclick: () => showFile(f, s), text: l });
+  p.replaceChildren(el('header', {}, iconButton('Close', 'x', closePanel), el('div', { class: 'pt' }, el('b', { text: f.title || f.prompt || f.name || f.handle }), el('small', { text: `${kindLabel(f)}${f.modelName ? ` · ${f.modelName}` : ''}` })),
+    art && ['html', 'svg', 'markdown', 'csv'].includes(f.type) && el('div', { class: 'seg' }, tab('Preview', false), tab('Source', true)),
+    el('div', { class: 'acts' }, art && iconButton('Copy source', 'copy', async () => copy(await io.text(f))), iconButton('Download', 'download', () => saveFile(f)), button('Share', 'share', () => shareFile(f), 'btn primary small'))),
+  el('div', { class: 'panel-body' }, art ? artifactBody(f, io, { source }) : mediaBody(f, io)));
+  p.hidden = false; document.body.classList.add('panel-open');
+}
+
+const refsOf = (files) => files.flatMap(f => [f, ...Object.entries(f.refs || {}).map(([h, id]) => ({ ...(chat.files[h] || { kind: 'image', mime: 'image/webp' }), handle: h, id }))]);
+async function share(body, what) {
+  const box = el('div', {}, el('p', { text: 'Creating link…' })), d = dialog(`Share ${what}`, box);
+  try {
+    const s = await withFiles(() => postJson('/api/shares', body)), url = location.origin + s.path;
+    settings.shares.unshift({ id: s.id, token: s.token, title: body.title, at: Date.now() }); saveSettings();
+    const input = el('input', { value: url, readonly: true, 'aria-label': 'Share link', onfocus: (e) => e.target.select() });
+    box.replaceChildren(el('div', { class: 'row' }, input, button('Copy link', 'copy', () => copy(url, 'Link copied'), 'btn primary'), navigator.share && iconButton('More ways to share', 'share', () => navigator.share({ title: body.title, url }).catch(() => {}))),
+      el('p', { class: 'hint', text: `Anyone with this link can view it. You can remove it in Settings.${s.persistent ? '' : ' This server has no permanent storage yet, so the link stops working when vGPT is next deployed.'}` }), el('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener', text: 'View shared page' }));
+  } catch (e) { d.close(); toast(e.message, 'err'); }
+}
+const shareFile = (f) => share({ kind: 'file', title: f.title || f.prompt?.slice(0, 80) || f.name || 'Shared file', files: refsOf([f]) }, f.kind === 'artifact' ? 'artifact' : f.kind);
+function shareChat() {
+  const files = new Map(), turns = chat.turns.filter(t => t.status !== 'running').map((t) => {
+    const add = (f) => { files.set(f.id, f); return { file: f.handle, id: f.id }; };
+    if (t.role === 'user') return { role: 'user', parts: [...(t.files || []).map(h => chat.files[h]).filter(Boolean).map(add), { text: t.text }] };
+    return { role: 'assistant', parts: t.blocks.flatMap(b => (b.t === 'text' ? [{ text: b.text }] : (b.recs || []).filter(f => f.kind !== 'artifact' || chat.files[f.handle]?.id === f.id).map(add))) };
+  });
+  share({ kind: 'chat', title: chat.title, turns, files: refsOf([...files.values()]) }, 'chat');
+}
+
+// ── dialogs ──────────────────────────────────────────────────────────────────
+function pickModel(type, done) { const d = dialog('Choose a model', modelList(type, (m) => { d.close(); done(m); }), { wide: true }); }
+function modelList(type, done, switchable) {
+  const list = el('div', { class: 'models' }), find = el('input', { type: 'search', placeholder: 'Search models', 'aria-label': 'Search models', oninput: () => show() }), tabs = el('div', { class: 'tabs' });
+  const show = () => {
+    tabs.replaceChildren(...M.TYPES.map(t => el('button', { type: 'button', 'aria-pressed': String(t.k === type), onclick: () => { type = t.k; show(); } }, el('span', { class: 'ic', html: icon(t.icon, 15) }), t.label)));
+    const qs = find.value.toLowerCase().split(/\s+/).filter(Boolean), cur = M.current(type)?.id;
+    const ms = M.byType(type).filter(m => { const h = `${M.modelName(m)} ${m.id} ${M.badges(m).join(' ')}`.toLowerCase(); return qs.every(x => h.includes(x)); });
+    list.replaceChildren(...(ms.length ? ms.map(m => el('button', { type: 'button', class: `model${m.id === cur ? ' on' : ''}`, onclick: () => done(m, type) }, el('b', { text: M.modelName(m) }), el('span', { class: 'mp', text: M.price(m) }), el('span', { class: 'mb', text: M.badges(m).join(' · ') }))) : [el('p', { class: 'hint', text: catalog.models.length ? 'No matching models.' : 'Models load once a Venice key is added.' })]));
+  };
+  show(); return el('div', {}, switchable && tabs, find, list);
+}
+function field(f, p, changed) {
+  const set = (v) => { if (v === '' || v === false || v == null) delete p[f.k]; else p[f.k] = v; saveSettings(); changed?.(); };
+  const id = `f_${f.k}`; let c;
+  if (f.kind === 'bool') return el('label', { class: 'field check' }, el('input', { type: 'checkbox', checked: !!p[f.k], onchange: e => set(e.target.checked) }), el('span', {}, f.label, f.hint && el('small', { text: f.hint })));
+  if (f.kind === 'select') c = el('select', { id, onchange: e => set(e.target.value) }, el('option', { value: '', text: f.empty != null ? String(f.empty) : 'Automatic' }), f.options.map(o => el('option', { value: o, text: o, selected: String(p[f.k]) === String(o) })));
+  else if (f.kind === 'number') c = el('input', { id, type: 'number', min: f.min, max: f.max, step: f.step, placeholder: f.empty != null ? `${f.empty}` : 'default', value: p[f.k] ?? '', onchange: e => set(e.target.value === '' ? '' : +e.target.value) });
+  else if (f.kind === 'character') {
+    c = el('input', { id, list: 'chars', placeholder: 'Search, or paste a character ID', value: p[f.k] ?? '', oninput: (e) => { set(e.target.value.trim()); clearTimeout(c.t); c.t = setTimeout(async () => { try { const r = await getJson(`/api/characters?search=${encodeURIComponent(e.target.value)}`); dl.replaceChildren(...r.data.map(x => el('option', { value: x.slug, text: x.name }))); } catch {} }, 350); } });
+    const dl = el('datalist', { id: 'chars' }); return el('div', { class: 'field' }, el('label', { for: id, text: f.label }), c, dl);
+  } else c = el(f.long ? 'textarea' : 'input', { id, rows: f.long ? 4 : null, class: f.mono ? 'mono' : '', value: p[f.k] ?? '', oninput: e => set(e.target.value) });
+  return el('div', { class: `field${f.long ? ' long' : ''}` }, el('label', { for: id, text: f.label }), c, f.hint && el('small', { text: f.hint }));
+}
+function tune(m) {
+  const body = el('div', {}), d = dialog(`${M.modelName(m)} settings`, body);
+  const show = () => body.replaceChildren(el('div', { class: 'fields' }, M.fields(m).map(f => field(f, M.params(m.type), drawComposer))), el('div', { class: 'row end' }, button('Reset', null, () => { settings.direct.params[m.type] = {}; saveSettings(); show(); drawComposer(); }), button('Done', null, () => d.close(), 'btn primary')));
+  show();
+}
+function openSettings() {
+  side(false);
+  if ($('dialog[data-settings]')) return;
+  const body = el('div', { class: 'settings' }), d = dialog('Settings', body); d.dataset.settings = '1';
+  const pick = (label, k, opts, hint, cast = String) => el('div', { class: 'field' }, el('label', { for: `s_${k}`, text: label }), el('select', { id: `s_${k}`, onchange: e => { settings[k] = cast(e.target.value); saveSettings(); theme(); drawComposer(); } }, opts.map(([v, l]) => el('option', { value: v, text: l, selected: String(settings[k]) === String(v) }))), hint && el('small', { text: hint }));
+  const check = (label, k, hint) => el('label', { class: 'field check' }, el('input', { type: 'checkbox', checked: settings[k], onchange: e => { settings[k] = e.target.checked; saveSettings(); } }), el('span', {}, label, el('small', { text: hint })));
+  const show = () => {
+    const bal = el('span', { class: 'hint', text: '' });
+    body.replaceChildren(
+      el('section', {}, el('h3', { text: 'Venice key' }), account.key
+        ? el('div', { class: 'row' }, el('span', { text: `Using your key ending in ${account.key.slice(-4)}` }), bal, el('span', { class: 'grow' }), button('Remove', null, async () => { setAccount({ key: '' }); catalog.models = []; await boot2(); show(); }, 'btn small'))
+        : [catalog.shared && el('p', { class: 'hint', text: 'You’re on the free trial, with shorter runs and a small daily limit. Add your own key to lift it.' }), keyForm(show)]),
+      el('section', {}, el('h3', { text: 'Agent' }), el('div', { class: 'fields' },
+        pick('Orchestrator', 'orchestrator', [['', 'Automatic (recommended)'], ...M.byType('text').filter(m => M.caps(m).supportsFunctionCalling).map(m => [m.id, M.modelName(m)])], 'The model that plans the work and calls the tools.'),
+        pick('Spending limit per request', 'budget', [1, 2, 5, 10, 25, 50].map(n => [n, `$${n}`]), 'Tools stop when a run reaches this.', Number),
+        pick('Ask before an item costs over', 'approveOver', [[0, 'Always ask'], [0.1, '$0.10'], [0.5, '$0.50'], [1, '$1'], [3, '$3'], [1000, 'Never ask']], null, Number)),
+      check('Private models only', 'privateOnly', 'Skips models hosted by outside providers. Music and some video have no private option.'), check('Blur adult images', 'safeMode', 'Venice’s safe mode.')),
+      el('section', {}, el('h3', { text: 'Shared links' }), settings.shares.length ? el('ul', { class: 'links' }, settings.shares.map(s => el('li', {}, el('a', { href: `/s/${s.id}`, target: '_blank', rel: 'noopener', text: s.title }), button('Remove', null, async () => { try { await api(`/api/shares/${s.id}`, { method: 'DELETE', headers: { 'x-share-token': s.token } }); } catch (e) { if (e.status !== 404) return toast(e.message, 'err'); } settings.shares = settings.shares.filter(x => x !== s); saveSettings(); show(); toast('Link removed'); }, 'btn small')))) : el('p', { class: 'hint', text: 'Links you create will be listed here.' })),
+      el('section', {}, el('h3', { text: 'App' }), el('div', { class: 'fields' }, pick('Appearance', 'theme', [['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']])),
+        el('div', { class: 'row' }, el('a', { class: 'btn', href: '/studio/', text: 'Open classic studio' }), button('Delete all chats', null, async () => { if (!await confirmBox('Delete all chats?', 'Every chat and file will be removed from this browser. This can’t be undone.', 'Delete all')) return; for (const c of chats.values()) { const t = running(c); if (t?.runId) R.stop(t).catch(() => {}); } saving.forEach(t => clearTimeout(t)); chats.clear(); await db.clear('chats'); await db.clear('blobs'); d.close(); newChat(); }))));
+    if (account.key) getJson('/api/billing/balance').then(b => { const x = b.balances || {}; bal.textContent = [x.usd != null && `$${(+x.usd).toFixed(2)}`, x.diem != null && `${(+x.diem).toFixed(1)} DIEM`].filter(Boolean).join(' · '); }).catch(() => {});
+  };
+  show();
+}
+async function openLibrary() {
+  side(false);
+  const all = (await db.all('blobs')).filter(b => b.kind !== 'doc').sort((a, b) => b.at - a.at), grid = el('div', { class: 'library' }); let kind = '';
+  const seen = new Set(), items = all.filter(b => { const k = b.kind === 'artifact' ? `${b.chatId}${b.handle}` : b.id; if (seen.has(k)) return false; seen.add(k); return true; });
+  const tabs = el('div', { class: 'tabs' }), d = dialog('Library', el('div', {}, tabs, grid), { wide: true });
+  const go = (b) => { const c = chats.get(b.chatId); if (!c) return saveFile(b); d.close(); if (c !== chat) openChat(c); side(false); const { blob, chatId, at, ...rec } = b; showFile(rec); };
+  const show = () => {
+    tabs.replaceChildren(...[['', 'All'], ['artifact', 'Artifacts'], ['image', 'Images'], ['video', 'Videos'], ['audio', 'Audio']].map(([k, l]) => el('button', { type: 'button', 'aria-pressed': String(k === kind), onclick: () => { kind = k; show(); }, text: l })));
+    const l = items.filter(b => !kind || b.kind === kind);
+    grid.replaceChildren(...(l.length ? l.slice(0, 200).map(b => { const n = el('button', { type: 'button', class: 'lib', onclick: () => go(b) }, el('span', { class: 'lp', html: b.kind === 'image' ? '' : icon(b.kind, 26) }), el('span', { text: b.title || b.prompt || b.name })); if (b.kind === 'image') urlOf(b).then(src => n.firstChild.append(el('img', { src, alt: '', loading: 'lazy' }))); return n; }) : [el('p', { class: 'hint', text: 'Images, videos, audio and artifacts you make are collected here.' })]));
+  };
+  show();
+}
+
+// ── start ────────────────────────────────────────────────────────────────────
+const theme = () => { document.documentElement.dataset.theme = settings.theme === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : settings.theme; water.theme(document.documentElement.dataset.theme === 'dark'); };
+async function boot2() { await loadCatalog(); draw(); drawComposer(); }
+
+fillWater($('#water')); theme(); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
+document.querySelectorAll('[data-ic]').forEach(n => { n.innerHTML = icon(n.dataset.ic, +n.dataset.s || 18) + n.innerHTML; });
+$('#new').onclick = $('#new2').onclick = () => { newChat(); side(false); };
+$('#library').onclick = openLibrary; $('#settings').onclick = openSettings; $('#shareChat').onclick = shareChat;
+$('#menu').onclick = () => (isMobile() ? side(true) : document.body.classList.toggle('side-hidden')); $('#shade').onclick = () => side(false);
+$('#find').oninput = drawSide; $('#input').oninput = () => { grow(); water.stir(0.16); };
+let held = 0;
+$('#go').onpointerdown = (e) => { water.drop(e.clientX, 1.3); held = 0; if (e.currentTarget.dataset.state === 'talk') { held = Date.now(); dictate(); } };
+$('#go').onpointerup = () => { if (held && Date.now() - held > 500 && recorder) recorder.stop(); }; // hold to talk, or tap to start and tap to finish
+$('#go').onclick = (e) => { const st = e.currentTarget.dataset.state; if (held) { held = 0; return; } if (st === 'send') { buzz(); send(); } else if (st === 'stop') { buzz(16); stopRun(); } else dictate(); };
+new ResizeObserver(() => tide()).observe($('#dock')); addEventListener('resize', () => tide());
+document.addEventListener('pointerdown', e => { if (e.clientY > $('#dock').getBoundingClientRect().top && !e.target.closest('#go, dialog, #panel, #side')) water.drop(e.clientX, 0.6); });
+// swipe right for chats, left to put them away
+let sx = null, sy = 0;
+document.addEventListener('touchstart', e => { const t = e.touches[0]; sx = e.touches.length === 1 && isMobile() && !e.target.closest('dialog, #panel, .outs, .table, pre, input, textarea') ? t.clientX : null; sy = t.clientY; }, { passive: true });
+document.addEventListener('touchend', e => { if (sx == null) return; const t = e.changedTouches[0], dx = t.clientX - sx; if (Math.abs(dx) > 70 && Math.abs(dx) > 2.2 * Math.abs(t.clientY - sy)) side(dx > 0); sx = null; }, { passive: true });
+$('#attach').onclick = () => $('#file').click(); $('#file').onchange = (e) => { addFiles([...e.target.files]); e.target.value = ''; };
+$('#input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !tap.matches) { e.preventDefault(); send(); } };
+$('#input').onpaste = (e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles([...e.clipboardData.files]); } };
+document.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); document.body.classList.add('drop'); } });
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
+document.addEventListener('drop', e => { document.body.classList.remove('drop'); if (e.dataTransfer.files.length) { e.preventDefault(); addFiles([...e.dataTransfer.files]); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && panel && !$('dialog')) closePanel(); });
+document.addEventListener('click', e => { const b = e.target.closest('[data-copy]'); if (b) copy(b.closest('.code').querySelector('code').textContent); });
+
+(async () => {
+  try { for (const c of await db.all('chats')) chats.set(c.id, c); } catch (e) { console.error(e); }
+  let id; try { id = sessionStorage.getItem('chat'); } catch {}
+  const live = [...chats.values()].find(c => running(c)?.runId), start = chats.get(id) || live;
+  start ? openChat(start) : newChat();
+  // Pick up runs that kept going while the page was closed.
+  for (const c of chats.values()) for (const t of c.turns) if (t.status === 'running') {
+    if (t.runId) R.follow(t, c, () => refresh(c)).then(() => settle(c, t)); else { t.status = 'stopped'; settle(c, t); }
+  }
+  await boot2(); drawSide();
+})();

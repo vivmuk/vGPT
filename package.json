@@ -3,11 +3,12 @@
   "main": "expo-router/entry",
   "version": "1.0.0",
   "engines": {
-    "node": ">=18.0.0"
+    "node": "22.x"
   },
   "scripts": {
     "dev": "expo start",
     "start": "node server.js",
+    "test": "node --test test/*.test.js",
     "build": "expo export -p web",
     "android": "expo start --android",
     "ios": "expo start --ios",
