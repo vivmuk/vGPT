@@ -1,3 +1,5 @@
+const crypto = require('crypto');
+const compression = require('compression');
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
@@ -19,6 +21,8 @@ const SERVER_API_KEY = process.env.VENICE_API_KEY || '';
 
 const app = express();
 app.set('trust proxy', 1); // one hop: Railway's edge
+// Event streams must reach the phone token by token, so they are never compressed.
+app.use(compression({ filter: (req, res) => !/event-stream/.test(res.getHeader('Content-Type') || '') && compression.filter(req, res) }));
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_DIR = path.join(__dirname, 'dist');
@@ -403,9 +407,25 @@ app.post('/api/fetch-media', async (req, res) => {
 
 // ── agent runs, files, share links ─────────────────────────────────────────────
 
-require('./lib/routes')(app, { requireKey, sharedKey: SERVER_API_KEY, webRoot: WEB_ROOT });
+const { checkpoint } = require('./lib/routes')(app, { requireKey, sharedKey: SERVER_API_KEY, webRoot: WEB_ROOT, page: (f) => assets.page(f) });
 
 // ── static files + SPA fallback ────────────────────────────────────────────────
+
+// Scripts, styles and fonts live under a path that changes with their content,
+// so a phone downloads them once and opens straight from its cache.
+const assets = {
+  hash: (() => {
+    const h = crypto.createHash('sha256');
+    for (const d of ['js', 'css', 'fonts']) { const p = path.join(WEB_ROOT, d); if (fs.existsSync(p)) for (const f of fs.readdirSync(p).sort()) h.update(f).update(fs.readFileSync(path.join(p, f))); }
+    return h.digest('hex').slice(0, 10);
+  })(),
+  page: (file) => fs.readFileSync(path.join(WEB_ROOT, file), 'utf8').replaceAll('{{v}}', `/a/${assets.hash}`),
+};
+app.use('/a/:v', express.static(WEB_ROOT, { index: false, maxAge: '1y', immutable: true }));
+app.get(['/', '/index.html'], (req, res, next) => {
+  if (!fs.existsSync(path.join(WEB_ROOT, 'index.html'))) return next();
+  res.set('Cache-Control', 'no-cache').type('html').send(assets.page('index.html'));
+});
 
 app.use(express.static(WEB_ROOT, {
   extensions: ['html'],
@@ -422,7 +442,7 @@ app.get('*', (req, res) => {
   const indexPath = path.join(WEB_ROOT, 'index.html');
   if (fs.existsSync(indexPath)) {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.sendFile(indexPath);
+    res.type('html').send(assets.page('index.html'));
   } else {
     res.status(500).send('index.html not found — web root is missing.');
   }
@@ -432,4 +452,5 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`=== vGPT ready on http://0.0.0.0:${PORT} ===`);
 });
 server.on('error', (err) => { console.error('Server error:', err); process.exit(1); });
-process.on('SIGTERM', () => server.close(() => process.exit(0)));
+// Runs in progress are written down so the next process can pick them up.
+process.on('SIGTERM', () => { checkpoint(); process.exit(0); });

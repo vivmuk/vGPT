@@ -37,6 +37,7 @@
     "expo-symbols": "~0.4.4",
     "expo-system-ui": "~5.0.7",
     "expo-web-browser": "~14.1.6",
+    "compression": "^1.8.1",
     "express": "^4.21.2",
     "http-server": "^14.1.1",
     "react": "19.0.0",

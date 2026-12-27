@@ -3,28 +3,25 @@ import { settings, saveSettings, account, setAccount, api, getJson, postJson, db
 import * as M from './models.js';
 import * as R from './run.js';
 import { userTurn, assistantTurn, turnText } from './turns.js';
-import { water, fill as fillWater, swell } from './water.js';
 import { fileCard, artifactBody, mediaBody, fileName, kindLabel } from './cards.js';
 
 const REF = 'https://venice.ai/chat?ref=yN8qqI', FREE = 5;
 const chats = new Map();          // every chat, loaded once
-let chat, views = new Map(), draft = [], ctx, panel = null, recorder = null;
+let chat, views = new Map(), draft = [], ctx, panel = null, recorder = null, from = 0, pinned = true;
 const isMobile = () => matchMedia('(max-width: 899px)').matches;
 const tap = matchMedia('(pointer: coarse)');
 
 // ── chats ────────────────────────────────────────────────────────────────────
 const blank = () => ({ id: newId(), title: 'New chat', at: Date.now(), turns: [], files: {} });
 const saving = new Map();
-function save(c, soon) {
-  c.at = c.at || Date.now();
-  clearTimeout(saving.get(c.id));
-  const go = () => { saving.delete(c.id); if (chats.has(c.id)) db.put('chats', JSON.parse(JSON.stringify(c))).catch(e => { console.error(e); toast('This browser is out of storage, so the chat isn’t being saved.', 'err'); }); };
-  if (soon) saving.set(c.id, setTimeout(go, 1200)); else go();
-}
+const store = (c) => { clearTimeout(saving.get(c.id)); saving.delete(c.id); if (chats.has(c.id)) return db.put('chats', c).catch(e => { console.error(e); toast('This browser is out of storage, so the chat isn’t being saved.', 'err'); }); };
+// While a run streams, one write every few seconds is plenty: the server has the full log.
+function save(c, soon) { c.at ||= Date.now(); if (!soon) return store(c); if (!saving.has(c.id)) saving.set(c.id, setTimeout(store, 3000, c)); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) for (const id of [...saving.keys()]) store(chats.get(id)); });
 const running = (c = chat) => c.turns.find(t => t.status === 'running');
 
 function openChat(c) {
-  chat = c; views = new Map(); draft = []; closePanel();
+  chat = c; pinned = true; $('#latest').hidden = true; views = new Map(); draft = []; closePanel(); from = Math.max(0, c.turns.length - 6); $('#turns').replaceChildren();
   try { sessionStorage.setItem('chat', c.id); } catch {}
   ctx = {
     get chat() { return c; }, openRows: new Set(), card: (f, old) => cardFor(f, old), thumb,
@@ -35,7 +32,8 @@ function openChat(c) {
     compare: (t) => pickModel(t.type, (m) => begin('direct', { type: t.type, model: m })),
   };
   draw(); drawSide(); drawComposer();
-  $('#thread').scrollTop = c.turns.length ? $('#thread').scrollHeight : 0;
+  ahead(c);
+  if (c.turns.length) toEnd(); else $('#thread').scrollTop = 0;
   if (!tap.matches) $('#input').focus();
 }
 
@@ -46,21 +44,29 @@ function draw() {
   if (!chat.turns.length) { list.replaceChildren(welcome()); views.clear(); return; }
   list.querySelector('.welcome')?.remove();
   for (const [t, v] of views) if (!chat.turns.includes(t)) { v.node.remove(); views.delete(t); }
-  for (const t of chat.turns) {
-    let v = views.get(t);
-    if (!v) { v = t.role === 'user' ? { node: userTurn(t, ctx), sync() {} } : assistantTurn(t, ctx); views.set(t, v); list.append(v.node); } else v.sync();
+  for (const t of chat.turns.slice(from)) {
+    const v = views.get(t); if (v) v.sync(); else list.append(view(t).node);
   }
 }
-let frame = 0;
+function view(t) { const v = t.role === 'user' ? { node: userTurn(t, ctx), sync() {} } : assistantTurn(t, ctx); views.set(t, v); return v; }
+// Long chats open on their latest turns, and earlier ones join as you scroll up to them.
+function older(n = 6) {
+  if (!from) return;
+  const s = $('#thread'), end = from, h = s.scrollHeight, y = s.scrollTop; from = Math.max(0, from - n);
+  $('#turns').prepend(...chat.turns.slice(from, end).map(t => view(t).node));
+  s.scrollTop = y + s.scrollHeight - h;
+}
+// Built in spare moments, so they are usually ready before anyone scrolls to them.
+const idle = window.requestIdleCallback || ((f) => setTimeout(f, 120));
+const ahead = (c) => idle(() => { if (c !== chat || !from || c.turns.length - from > 60) return; if (!running()) older(4); ahead(c); });
+const toEnd = () => { pinned = true; $('#latest').hidden = true; const s = $('#thread'); s.scrollTop = s.scrollHeight; };
+let due = 0, drawnAt = 0;
 function refresh(c) {
   save(c, true);
-  if (c.title !== c.shown) { Object.defineProperty(c, 'shown', { value: c.title, writable: true, configurable: true }); drawSide(); }
-  if (c !== chat) { drawSide(); return; }
-  frame ||= requestAnimationFrame(() => {
-    frame = 0; const s = $('#thread'), pinned = s.scrollHeight - s.scrollTop - s.clientHeight < 90;
-    draw(); drawRunbar(); tide(c);
-    if (pinned) s.scrollTop = s.scrollHeight;
-  });
+  if (c.title !== c.shown) { Object.defineProperty(c, 'shown', { value: c.title, writable: true, configurable: true }); drawSide(); if (c === chat) $('#title').textContent = c.title; }
+  if (c !== chat || due) return;
+  // About twelve updates a second reads as continuous, and leaves the phone free for touch.
+  due = setTimeout(() => requestAnimationFrame(() => { due = 0; drawnAt = performance.now(); if (c !== chat) return; views.get(c.turns.at(-1))?.sync(); drawRunbar(); }), Math.max(0, 80 - (performance.now() - drawnAt)));
 }
 
 const STARTERS = [
@@ -71,11 +77,11 @@ const STARTERS = [
 ];
 function welcome() {
   const noKey = catalog.ready && !account.key && !catalog.shared;
-  const h = el('h1'); swell(h, noKey ? ['Connect', 'Venice'] : ['What should', 'we make?']);
+  const h = el('h1', { text: noKey ? 'Connect Venice' : 'What should we make?' });
   return el('div', { class: 'welcome' }, h,
     noKey ? keyForm() : el('p', { text: settings.mode === 'agent' ? 'Ask for anything. vGPT plans the work and picks the right Venice model for each part.' : 'Talk to any Venice model directly, with its full set of controls.' }),
     catalog.error && el('div', { class: 'error' }, el('p', { text: `The model list didn’t load. ${catalog.error.message}` }), button('Try again', 'retry', boot2)),
-    !noKey && settings.mode === 'agent' && el('div', { class: 'starters' }, STARTERS.map(([, h, t]) => el('button', { type: 'button', onclick: (e) => { water.drop(e.clientX, 1); $('#input').value = t; grow(); $('#input').focus(); } }, el('b', { text: h }), el('span', { text: t })))));
+    !noKey && settings.mode === 'agent' && el('div', { class: 'starters' }, STARTERS.map(([, h, t]) => el('button', { type: 'button', onclick: () => { $('#input').value = t; grow(); $('#input').focus(); } }, el('b', { text: h }), el('span', { text: t })))));
 }
 function keyForm(done) {
   const i = el('input', { type: 'password', placeholder: 'Venice API key', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Venice API key' });
@@ -98,7 +104,7 @@ function drawSide() {
   $('#chats').replaceChildren(...(out.length ? out : [el('p', { class: 'hint', text: f ? 'No matching chats.' : 'Your chats will appear here.' })]));
 }
 async function remove(c) {
-  const t = running(c); if (t?.runId) R.stop(t).catch(() => {});
+  for (const t of c.turns) if (t.runId) R.forget(t).catch(() => {}); // takes the server's copy with it
   chats.delete(c.id); clearTimeout(saving.get(c.id)); await db.del('chats', c.id);
   for (const b of await db.all('blobs')) if (b.chatId === c.id) await db.del('blobs', b.id);
   if (c === chat) newChat(); else drawSide();
@@ -180,56 +186,45 @@ async function directHistory(c, m) {
 }
 
 async function begin(mode, { type, model } = {}) {
-  const c = chat, t = { role: 'assistant', id: newId(), mode, type, status: 'running', blocks: [], next: 0 };
+  const c = chat, t = { role: 'assistant', id: newId(), mode, type, status: 'running', blocks: [], next: 0, runId: newId() };
   if (mode === 'direct') { t.model = M.modelName(model); t.modelId = model?.id; }
-  c.turns.push(t); draw(); drawSide(); drawComposer(); $('#thread').scrollTop = $('#thread').scrollHeight;
+  c.turns.push(t); draw(); drawComposer(); toEnd(); drawSide(); save(c);
   const user = c.turns.findLast(x => x.role === 'user');
   try {
-    if (mode === 'direct' && type === 'text') {
-      t.abort = new AbortController(); Object.defineProperty(t, 'abort', { enumerable: false });
-      await R.streamChat(t, M.chatBody(model, await directHistory(c, model)), () => refresh(c), t.abort.signal);
-      t.status = 'done';
-    } else {
-      const { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode } = settings;
-      const opts = { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode };
-      await R.start(t, c, mode === 'direct' ? { settings: opts, direct: { tool: model.type === 'upscale' ? 'process_image' : M.typeInfo(type).tool, args: M.mediaArgs(model, user.text, user.files) } } : { settings: opts, messages: agentHistory(c) });
-      save(c); refresh(c);
-      await R.follow(t, c, () => refresh(c));
-      if (mode === 'direct') for (const b of t.blocks) if (b.t === 'tool' && b.name === 'transcribe_audio' && b.text) { t.blocks.push({ t: 'text', text: b.text }); delete b.text; b.v++; }
-    }
+    const { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode } = settings;
+    const opts = { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode };
+    if (mode === 'direct' && type === 'text') await R.start(t, c, { files: [], chat: M.chatBody(model, await directHistory(c, model)) });
+    else await R.start(t, c, mode === 'direct' ? { settings: opts, direct: { tool: model.type === 'upscale' ? 'process_image' : M.typeInfo(type).tool, args: M.mediaArgs(model, user.text, user.files) } } : { settings: opts, messages: agentHistory(c) });
+    await R.follow(t, c, () => refresh(c));
+    if (mode === 'direct' && type !== 'text') for (const b of t.blocks) if (b.t === 'tool' && b.name === 'transcribe_audio' && b.text) { t.blocks.push({ t: 'text', text: b.text }); delete b.text; b.v++; }
   } catch (e) {
-    if (e.name === 'AbortError') t.status = 'stopped'; else { t.status = 'error'; t.error = { message: e.message, code: e.code || (e.status === 401 ? 'key' : e.status === 402 ? 'credits' : undefined) }; }
+    { t.status = 'error'; t.error = { message: e.message, code: e.code || (e.status === 401 ? 'key' : e.status === 402 ? 'credits' : undefined) }; }
   }
   settle(c, t);
 }
 function settle(c, t) {
   if (t.status === 'running') t.status = 'error';
   c.at = Date.now(); save(c); drawSide();
-  if (c === chat) { refresh(c); drawComposer(); }
-  if (c === chat) { water.stir(0.7); buzz([10, 60, 10]); }
+  if (c === chat) { draw(); drawComposer(); }
+  if (c === chat) buzz([10, 60, 10]);
   if (document.hidden && t.status === 'done') { document.title = `Done: ${c.title}`; addEventListener('focus', () => { document.title = 'vGPT'; }, { once: true }); }
 }
-const stopRun = () => { const t = running(); if (!t) return; if (t.abort) t.abort.abort(); else if (t.runId) R.stop(t).catch(e => toast(e.message, 'err')); };
+const stopRun = () => { const t = running(); if (t?.runId) R.stop(t).catch(e => toast(e.message, 'err')); };
 
 // ── composer ─────────────────────────────────────────────────────────────────
 const buzz = (n = 8) => { try { navigator.vibrate?.(n); } catch {} };
+const SIZES = CSS.supports('field-sizing', 'content'); // the browser sizes the box itself
 function grow() {
-  const i = $('#input'); i.style.height = 'auto'; i.style.height = `${Math.min(i.scrollHeight, innerHeight * 0.35)}px`;
+  const i = $('#input'); if (!SIZES) { i.style.height = 'auto'; i.style.height = `${Math.min(i.scrollHeight, innerHeight * 0.35)}px`; }
   // One button that is always the next sensible thing: talk, send, or stop.
   const live = running(), has = i.value.trim() || draft.length, state = recorder ? 'rec' : live && !(live.mode === 'agent' && i.value.trim()) ? 'stop' : has ? 'send' : 'talk', b = $('#go');
   if (b.dataset.state !== state) { b.dataset.state = state; b.innerHTML = icon({ rec: 'stop', stop: 'stop', send: 'up', talk: 'mic' }[state], 24); b.setAttribute('aria-label', { rec: 'Finish dictating', stop: 'Stop', send: live ? 'Send to the running agent' : 'Send', talk: 'Dictate' }[state]); }
-  tide();
-}
-const calm = { steps: new WeakMap() };
-function tide(c = chat) {
-  const t = c && running(c), dock = $('#dock').getBoundingClientRect(), used = t ? (t.mode === 'agent' ? (t.steps || 0) / (t.max || settings.maxSteps) : 0.12) : 0;
-  water.level(dock.top + 6 - (t ? 26 + used * innerHeight * 0.5 : 0));
-  water.mood(recorder ? 0.12 : t ? 0.3 : 0.06);
-  if (t && (calm.steps.get(t) || 0) < (t.steps || 0)) { calm.steps.set(t, t.steps); water.drop(innerWidth * (0.2 + 0.6 * Math.random()), 0.9); }
 }
 function drawRunbar() {
   const t = running(), bar = $('#runbar');
-  bar.hidden = !t; if (!t) return;
+  bar.hidden = !t; document.body.classList.toggle('working', !!t);
+  $('#tide i').style.transform = `scaleX(${t ? (t.mode === 'agent' ? Math.max(0.05, (t.steps || 0) / (t.max || settings.maxSteps)) : 0.5) : 1})`;
+  if (!t) return;
   const agent = t.mode === 'agent', plan = t.blocks.find(b => b.t === 'plan')?.steps, now = plan?.find(s => s.status === 'active');
   fill(bar, el('b', { text: t.offline ? 'Reconnecting. The run is still going.' : (t.draft && /artifact/.test(t.draft.name) ? `Writing ${t.draft.title || 'the page'}, ${t.draft.lines} lines` : '') || now?.title || (agent ? 'Working on it' : `${t.model} is working`) }),
     t.queued?.length ? el('span', { text: `Next: ${t.queued.at(-1)}` }) : agent && el('span', { class: 'num', text: `${t.steps || 0} of ${t.max || settings.maxSteps}${t.cost ? `, ${usd(t.cost)}` : ''}` }));
@@ -286,10 +281,10 @@ async function dictate() {
   let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast('Allow microphone access to dictate.', 'err'); }
   const parts = [], b = $('#go'); recorder = new MediaRecorder(stream);
   const ac = new AudioContext(), an = ac.createAnalyser(), buf = new Uint8Array(256); an.fftSize = 512; ac.createMediaStreamSource(stream).connect(an);
-  const hear = () => { if (!recorder) return ac.close(); an.getByteTimeDomainData(buf); water.stir(Math.min(1, buf.reduce((a, v) => Math.max(a, Math.abs(v - 128)), 0) / 55)); requestAnimationFrame(hear); };
+  const hear = () => { if (!recorder) return ac.close(); an.getByteTimeDomainData(buf); b.style.transform = `scale(${1 + Math.min(1, buf.reduce((a, v) => Math.max(a, Math.abs(v - 128)), 0) / 55) * 0.3})`; requestAnimationFrame(hear); };
   recorder.ondataavailable = e => e.data.size && parts.push(e.data);
   recorder.onstop = async () => {
-    stream.getTracks().forEach(t => t.stop()); const mime = recorder.mimeType.split(';')[0]; recorder = null; grow(); b.classList.add('busy');
+    stream.getTracks().forEach(t => t.stop()); const mime = recorder.mimeType.split(';')[0]; recorder = null; b.style.transform = ''; grow(); b.classList.add('busy');
     try {
       const r = await postJson('/api/audio/transcriptions', { audio: await b64(new Blob(parts), mime), filename: `speech.${mime.includes('mp4') ? 'mp4' : mime.includes('ogg') ? 'ogg' : 'webm'}`, model: m.id });
       if (r.text?.trim()) { const i = $('#input'); i.value = `${i.value} ${r.text}`.trim(); grow(); } else toast('No speech was heard.', 'err');
@@ -399,7 +394,7 @@ function openSettings() {
       check('Private models only', 'privateOnly', 'Skips models hosted by outside providers. Music and some video have no private option.'), check('Blur adult images', 'safeMode', 'Venice’s safe mode.')),
       el('section', {}, el('h3', { text: 'Shared links' }), settings.shares.length ? el('ul', { class: 'links' }, settings.shares.map(s => el('li', {}, el('a', { href: `/s/${s.id}`, target: '_blank', rel: 'noopener', text: s.title }), button('Remove', null, async () => { try { await api(`/api/shares/${s.id}`, { method: 'DELETE', headers: { 'x-share-token': s.token } }); } catch (e) { if (e.status !== 404) return toast(e.message, 'err'); } settings.shares = settings.shares.filter(x => x !== s); saveSettings(); show(); toast('Link removed'); }, 'btn small')))) : el('p', { class: 'hint', text: 'Links you create will be listed here.' })),
       el('section', {}, el('h3', { text: 'App' }), el('div', { class: 'fields' }, pick('Appearance', 'theme', [['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']])),
-        el('div', { class: 'row' }, el('a', { class: 'btn', href: '/studio/', text: 'Open classic studio' }), button('Delete all chats', null, async () => { if (!await confirmBox('Delete all chats?', 'Every chat and file will be removed from this browser. This can’t be undone.', 'Delete all')) return; for (const c of chats.values()) { const t = running(c); if (t?.runId) R.stop(t).catch(() => {}); } saving.forEach(t => clearTimeout(t)); chats.clear(); await db.clear('chats'); await db.clear('blobs'); d.close(); newChat(); }))));
+        el('div', { class: 'row' }, el('a', { class: 'btn', href: '/studio/', text: 'Open classic studio' }), button('Delete all chats', null, async () => { if (!await confirmBox('Delete all chats?', 'Every chat and file will be removed from this browser. This can’t be undone.', 'Delete all')) return; for (const c of chats.values()) for (const t of c.turns) if (t.runId) R.forget(t).catch(() => {}); saving.forEach(t => clearTimeout(t)); chats.clear(); await db.clear('chats'); await db.clear('blobs'); d.close(); newChat(); }))));
     if (account.key) getJson('/api/billing/balance').then(b => { const x = b.balances || {}; bal.textContent = [x.usd != null && `$${(+x.usd).toFixed(2)}`, x.diem != null && `${(+x.diem).toFixed(1)} DIEM`].filter(Boolean).join(' · '); }).catch(() => {});
   };
   show();
@@ -419,21 +414,27 @@ async function openLibrary() {
 }
 
 // ── start ────────────────────────────────────────────────────────────────────
-const theme = () => { document.documentElement.dataset.theme = settings.theme === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : settings.theme; water.theme(document.documentElement.dataset.theme === 'dark'); };
+const theme = () => { document.documentElement.dataset.theme = settings.theme === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : settings.theme; };
 async function boot2() { await loadCatalog(); draw(); drawComposer(); }
 
-fillWater($('#water')); theme(); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
+theme(); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
 document.querySelectorAll('[data-ic]').forEach(n => { n.innerHTML = icon(n.dataset.ic, +n.dataset.s || 18) + n.innerHTML; });
 $('#new').onclick = $('#new2').onclick = () => { newChat(); side(false); };
 $('#library').onclick = openLibrary; $('#settings').onclick = openSettings; $('#shareChat').onclick = shareChat;
 $('#menu').onclick = () => (isMobile() ? side(true) : document.body.classList.toggle('side-hidden')); $('#shade').onclick = () => side(false);
-$('#find').oninput = drawSide; $('#input').oninput = () => { grow(); water.stir(0.16); };
+$('#find').oninput = drawSide; $('#input').oninput = grow;
 let held = 0;
-$('#go').onpointerdown = (e) => { water.drop(e.clientX, 1.3); held = 0; if (e.currentTarget.dataset.state === 'talk') { held = Date.now(); dictate(); } };
+$('#go').onpointerdown = (e) => { held = 0; if (e.currentTarget.dataset.state === 'talk') { held = Date.now(); dictate(); } };
 $('#go').onpointerup = () => { if (held && Date.now() - held > 500 && recorder) recorder.stop(); }; // hold to talk, or tap to start and tap to finish
 $('#go').onclick = (e) => { const st = e.currentTarget.dataset.state; if (held) { held = 0; return; } if (st === 'send') { buzz(); send(); } else if (st === 'stop') { buzz(16); stopRun(); } else dictate(); };
-new ResizeObserver(() => tide()).observe($('#dock')); addEventListener('resize', () => tide());
-document.addEventListener('pointerdown', e => { if (e.clientY > $('#dock').getBoundingClientRect().top && !e.target.closest('#go, dialog, #panel, #side')) water.drop(e.clientX, 0.6); });
+const follow = (on) => { if (on === pinned) return; pinned = on; $('#latest').hidden = on; };
+$('#latest').onclick = () => toEnd();
+// Opening a row means reading it, so stop moving the page.
+$('#turns').addEventListener('click', e => { if (e.target.closest('summary')) follow(false); });
+// Follow the newest line unless the reader has scrolled away from it.
+$('#thread').addEventListener('scroll', () => { const s = $('#thread'); follow(s.scrollHeight - s.scrollTop - s.clientHeight < 60); if (s.scrollTop < 900) older(); }, { passive: true });
+const stick = new ResizeObserver(() => { if (pinned && chat?.turns.length) { const s = $('#thread'); s.scrollTop = s.scrollHeight; } });
+stick.observe($('#turns')); stick.observe($('#thread'));
 // swipe right for chats, left to put them away
 let sx = null, sy = 0;
 document.addEventListener('touchstart', e => { const t = e.touches[0]; sx = e.touches.length === 1 && isMobile() && !e.target.closest('dialog, #panel, .outs, .table, pre, input, textarea') ? t.clientX : null; sy = t.clientY; }, { passive: true });

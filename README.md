@@ -50,12 +50,12 @@ npm test           # runs against a mock Venice API, no key needed
 | Variable | Purpose |
 |---|---|
 | `VENICE_API_KEY` | Optional shared key, so visitors can try vGPT without their own |
-| `DATA_DIR` | Where shared links are kept. Defaults to the Railway volume if there is one, else `./.data` |
+| `DATA_DIR` | Where files, run logs and shared links are kept. Defaults to the Railway volume if there is one, else `./.data` |
 | `STORE_MAX_MB` | Disk limit for stored files (2048) |
 | `SHARED_MAX_STEPS`, `SHARED_MAX_USD`, `SHARED_RUNS_PER_DAY` | Agent limits for visitors on the shared key (20, 0.5, 5) |
 
-**On Railway, attach a volume** to the service. Without one, shared links stop working at
-the next deploy.
+**On Railway, attach a volume** to the service. Without one, a deploy
+ends any run in progress and breaks shared links.
 
 Visitors can paste their own Venice key in Settings. It is stored in their browser and held
 in server memory only while a run is using it.
@@ -65,15 +65,16 @@ in server memory only while a run is using it.
 ```
 server.js            Express host and the plain Venice proxy (/api/chat, /api/image/*, …)
 lib/
-  agent.js           The run loop: event log, steering, approvals, budget, compaction
+  agent.js           The run loop: event log, checkpoints, approvals, budget, compaction
   router.js          Chooses the orchestrator tier and the model for each kind of media
   tools.js           Tool definitions and implementations
   venice.js          Venice client: retries, streaming, polling, model catalogue
-  store.js           Working files and shares on disk
+  store.js           Working files, run checkpoints and shares on disk
   routes.js          /api/agent/*, /api/files, /api/shares, /f/:id, /s/:id
 public/
   index.html, css/, js/   The app. Mobile first, plain ES modules, no build step
-  js/water.js             The lagoon (WebGL). Its level shows how far a run has gone
+  js/turns.js             The thread: one inspectable row per thought and tool call
+  fonts/                  Anybody (one wide cut) and Hanken Grotesk, both OFL
   share.html              Public page for shared links
   studio/                 The previous interface, still available at /studio/
 test/                Agent tests and the mock Venice API
@@ -88,8 +89,17 @@ after a reload or dropped connection. When the context fills up, older steps are
 The loop's design borrows ideas from
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
-Chats and files live in the browser (IndexedDB). The server keeps working copies for 48
-hours, plus anything you share. Runs are held in memory, so a deploy ends any in progress.
+Chats and files live in the browser (IndexedDB). The server keeps working copies of files and
+run logs for 7 days, plus anything you share. Deleting a chat deletes its run logs too.
+
+**Leaving the page is safe.** Every reply, Direct chats included, is made on the server. Progress
+is checkpointed to disk after each step, so a run also survives a deploy or crash: finished tool
+calls are kept, and an interrupted one is reported to the model. Venice keys are never written to disk,
+so after a restart a run on your own key continues when you reopen vGPT with that key.
+
+**Keeping it fast.** Nothing animates at rest, streaming redraws only the paragraph being
+typed, and row details are built when opened. Keep it that way: no work per frame, and
+transform or opacity for motion.
 
 > `app/`, `constants/`, `types/` and `utils/` hold the original Expo project, which the
 > deployed site doesn't use.

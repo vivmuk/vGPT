@@ -65,6 +65,17 @@ test('searches, reads, writes an artifact, then answers', async () => {
   assert.ok(r.done.cost > 0.05);
 });
 
+test('every call reports what went in, what came back, and what it cost', async () => {
+  mock.script.push({ reasoning: 'Draw first.', tools: [['generate_image', { prompt: 'a kite' }], ['delegate', { tasks: [{ title: 'A', instructions: 'find a', specialist: 'research' }] }]] }, { content: 'Done' });
+  const r = await run('draw a kite and look into it');
+  const [img, team] = r.of('tool_start').map(s => [s, r.of('tool_end').find(e => e.id === s.id)]);
+  assert.equal(img[0].args.prompt, 'a kite'); assert.match(img[1].out, /Created img_1/); assert.ok(img[1].cost >= 0.05);
+  assert.equal(team[0].args.tasks[0].instructions, 'find a');
+  const log = r.of('sub_log'); assert.deepEqual(log.map(e => e.kind), ['model', 'tool', 'model']);
+  assert.equal(log[1].name, 'web_search'); assert.match(log[1].out, /Alpha facts/);
+  const m = r.of('model'); assert.equal(m.length, 2); assert.equal(m[0].in, 100); assert.ok(m[0].model && m[0].usd != null);
+});
+
 test('event log replays from any point', async () => {
   mock.script.push({ content: 'hello there friend' });
   const r = await run('hi');

@@ -20,11 +20,17 @@ function parseCsv(t) {
 }
 
 // io: { frame(rec) → page URL, url(rec) → media URL, text(rec) → source, media(handle) → URL }
-export function artifactBody(f, io, { source = false } = {}) {
+export function artifactBody(f, io, { source = false, live = false } = {}) {
   const box = el('div', { class: `art-body ${source ? 'code' : f.type}` });
   const fail = (e) => box.replaceChildren(el('p', { class: 'art-fail', text: e.message || 'This file could not be loaded.' }));
   if (!source && (f.type === 'html' || f.type === 'svg')) {
-    io.frame(f).then(src => box.replaceChildren(el('iframe', { src, sandbox: 'allow-scripts allow-forms allow-popups allow-modals allow-downloads allow-pointer-lock', title: f.title, loading: 'lazy', allow: 'fullscreen; autoplay' }))).catch(fail);
+    const touch = matchMedia('(pointer: coarse)').matches;
+    io.frame(f).then((src) => {
+      const show = () => box.replaceChildren(el('iframe', { src, sandbox: 'allow-scripts allow-forms allow-popups allow-modals allow-downloads allow-pointer-lock', title: f.title, loading: 'lazy', allow: 'fullscreen; autoplay' }));
+      if (!touch || !live) return show();
+      // On a phone the preview only runs while it is on screen, so a game further up doesn't slow the chat.
+      new IntersectionObserver(([e]) => { if (e.isIntersecting) { if (!box.firstChild) show(); } else box.replaceChildren(); }, { rootMargin: '200px' }).observe(box);
+    }).catch(fail);
     return box;
   }
   io.text(f).then(async (t) => {
@@ -43,7 +49,7 @@ export function mediaBody(f, io) {
   const box = el('div', { class: `media ${f.kind}` });
   const fail = () => box.replaceChildren(el('p', { class: 'art-fail', text: 'This file is no longer available.' }));
   io.url(f).then((src) => {
-    if (f.kind === 'image') box.append(el('img', { src, alt: f.prompt || 'Generated image' }));
+    if (f.kind === 'image') box.append(el('img', { src, alt: f.prompt || 'Generated image', decoding: 'async' }));
     else if (f.kind === 'audio') box.append(el('audio', { src, controls: true, preload: 'metadata' }));
     else {
       const v = el('video', { src, controls: true, playsinline: true, preload: 'metadata' });
@@ -61,7 +67,7 @@ export function fileCard(f, io, { actions = [], onOpen, old } = {}) {
         el('button', { type: 'button', class: 'card-title', onclick: onOpen }, el('span', { class: 'ic', html: icon(f.type === 'html' ? 'artifact' : f.type === 'code' ? 'code' : 'doc', 17) }),
           el('span', { class: 'ct' }, el('b', { text: f.title }), el('small', { text: `${kindLabel(f)}${f.version > 1 || old ? ` · version ${f.version || 1}` : ''}${old ? ', replaced below' : ''}` }))),
         !old && el('div', { class: 'acts' }, actions)),
-      !old && el('div', { class: 'peek' }, artifactBody(f, io), onOpen && el('button', { type: 'button', class: 'peek-open', 'aria-label': `Open ${f.title}`, onclick: onOpen })));
+      !old && el('div', { class: 'peek' }, artifactBody(f, io, { live: true }), onOpen && el('button', { type: 'button', class: 'peek-open', 'aria-label': `Open ${f.title}`, onclick: onOpen })));
   }
   return el('article', { class: `card ${f.kind}` }, mediaBody(f, io), el('footer', {}, el('small', { text: f.modelName || kindLabel(f), title: f.prompt }), el('div', { class: 'acts' }, actions)));
 }
