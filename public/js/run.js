@@ -11,7 +11,7 @@ export function apply(turn, ev, chat) {
   if (ev.type !== 'draft') turn.draft = null;
   const B = turn.blocks, tool = (id) => B.findLast(b => b.t === 'tool' && b.id === id);
   switch (ev.type) {
-    case 'route': turn.model = ev.modelName; turn.tier = ev.tier; if (ev.title && !chat.named) { chat.title = ev.title; chat.named = true; } break;
+    case 'route': turn.model = ev.modelName; turn.tier = ev.tier; if (ev.title && !chat.named) { chat.title = ev.title; chat.named = true; } if (ev.router) turn.router = { model: ev.router, usd: ev.routerUsd }; break;
     case 'text': case 'reason': {
       let b = last(B); if (b?.t !== ev.type) { b = { t: ev.type, text: '' }; B.push(b); }
       b.text += ev.d; touch(b); break;
@@ -20,11 +20,12 @@ export function apply(turn, ev, chat) {
     case 'tool_start': B.push({ t: 'tool', id: ev.id, name: ev.name, args: ev.args, status: 'running' }); break;
     // What each model call cost and took, attached to the thinking that came out of it.
     case 'model': {
-      let b = last(B); turn.tin = (turn.tin || 0) + (ev.in || 0); turn.tout = (turn.tout || 0) + (ev.out || 0);
+      let b = last(B);
       if (b?.t === 'text' && !b.text.trim()) b = B.at(-2);
       if (b?.t === 'text') b = B.slice(turn.mark || 0).findLast(x => x.t === 'reason' && !x.use);
       else if (b?.t !== 'reason' || b.use) B.push(b = { t: 'reason', text: '' });
-      if (b) { b.use = { model: ev.model, in: ev.in, cached: ev.cached, out: ev.out, think: ev.think, ms: ev.ms, usd: ev.usd }; touch(b); }
+      const { type, n, ...use } = ev;
+      if (b) { b.use = use; touch(b); } else (turn.loose ||= []).push(use); // nothing to attach it to, but it still counts
       turn.mark = B.length; break;
     }
     // A restart cut a model call short. It is asked again, so drop what it had half said.
@@ -33,7 +34,7 @@ export function apply(turn, ev, chat) {
       turn.metrics = ev.metrics; if (ev.sources?.length) turn.sources = ev.sources;
       if (ev.cut) B.push({ t: 'note', text: 'The reply hit its output limit. Raise “Max output tokens” or ask it to continue.' }); break;
     case 'tool_progress': { const b = tool(ev.id); if (b) { b.f = ev.f; touch(b); } break; }
-    case 'sub': { const b = tool(ev.id); if (b) { (b.subs ||= [])[ev.i] = { title: ev.title, status: ev.status, text: ev.text || b.subs[ev.i]?.text, log: b.subs[ev.i]?.log || [] }; touch(b); } break; }
+    case 'sub': { const b = tool(ev.id); if (b) { (b.subs ||= [])[ev.i] = { title: ev.title, model: ev.model || b.subs[ev.i]?.model, status: ev.status, text: ev.text || b.subs[ev.i]?.text, log: b.subs[ev.i]?.log || [] }; touch(b); } break; }
     case 'sub_log': { const b = tool(ev.id), s = b?.subs?.[ev.i]; if (s) { const { type, id, i, n, ...e } = ev; s.log.push(e); touch(b); } break; }
     case 'tool_end': {
       const b = tool(ev.id); if (!b) break;
@@ -44,14 +45,18 @@ export function apply(turn, ev, chat) {
     case 'approval': { const b = tool(ev.call); if (b) { b.approval = { id: ev.id, label: ev.label, cost: ev.cost }; touch(b); } break; }
     case 'approval_done': { const b = B.find(x => x.approval?.id === ev.id); if (b) { delete b.approval; touch(b); } break; }
     case 'steered': B.push({ t: 'steer', text: ev.text }); if (turn.queued) turn.queued = turn.queued.filter(q => q !== ev.text); break;
-    case 'step': turn.steps = ev.used; turn.max = ev.max; break;
+    case 'step': turn.steps = ev.used; turn.max = ev.max; if (turn.low) turn.low.left = ev.max - ev.used; break;
+    case 'low': turn.low = { left: ev.left, add: ev.add }; break;
+    case 'more':
+      turn.max = ev.max; turn.low = null; turn.more = 0; B.push({ t: 'note', text: `Added ${ev.add} tool calls.` }); turn.mark = B.length;
+      if (ev.reopen) { turn.status = 'running'; delete turn.error; } break;
     case 'draft': turn.draft = ev; break;
     case 'cost': turn.cost = ev.usd; break;
-    case 'limit': B.push({ t: 'note', text: ev.why === 'steps' ? 'Tool call limit reached. Wrapping up.' : 'Spending limit reached. Wrapping up.' }); break;
+    case 'limit': turn.low = null; B.push({ t: 'note', text: ev.why === 'steps' ? 'Tool call limit reached. Wrapping up.' : 'Spending limit reached. Wrapping up.' }); break;
     case 'fallback': turn.model = ev.to; B.push({ t: 'note', text: `${ev.from} was unavailable, so ${ev.to} took over.` }); break;
     case 'notice': B.push({ t: 'note', text: ev.text }); break;
     case 'done':
-      turn.status = ev.status; turn.cost = ev.cost; turn.ms = ev.ms; if (ev.error) turn.error = ev.error;
+      turn.low = null; turn.more = ev.more; turn.status = ev.status; turn.cost = ev.cost; turn.ms = ev.ms; if (ev.error) turn.error = ev.error;
       for (const b of B) if (b.t === 'tool' && b.status === 'running') { b.status = 'stopped'; delete b.approval; touch(b); }
       turn.queued = []; break;
   }
@@ -108,6 +113,7 @@ export async function follow(turn, chat, changed) {
 }
 export const stop = (turn) => postJson(`/api/agent/runs/${turn.runId}/stop`, {});
 export const approve = (turn, approval, ok) => postJson(`/api/agent/runs/${turn.runId}/approve`, { approval, ok });
+export const extend = (turn) => postJson(`/api/agent/runs/${turn.runId}/extend`, {});
 export const steer = (turn, text) => postJson(`/api/agent/runs/${turn.runId}/steer`, { text });
 
 export const forget = (turn) => api(`/api/agent/runs/${turn.runId}`, { method: 'DELETE' });

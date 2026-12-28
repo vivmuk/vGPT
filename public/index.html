@@ -20,6 +20,8 @@
   <link rel="modulepreload" href="{{v}}/js/models.js">
   <link rel="modulepreload" href="{{v}}/js/run.js">
   <link rel="modulepreload" href="{{v}}/js/turns.js">
+  <link rel="modulepreload" href="{{v}}/js/stage.js">
+  <link rel="modulepreload" href="{{v}}/js/report.js">
   <link rel="modulepreload" href="{{v}}/js/md.js">
   <link rel="modulepreload" href="{{v}}/js/cards.js">
 </head>
@@ -44,7 +46,8 @@
     <div id="dock">
       <button id="latest" class="icon-btn" type="button" aria-label="Jump to the latest" data-ic="down" hidden></button>
       <div id="tide" aria-hidden="true"><i></i></div>
-      <div id="runbar" hidden></div>
+      <div id="offer" role="status" hidden></div>
+      <div id="runbar" hidden><div id="runtext"></div></div>
       <div id="composer">
         <div id="drafts"></div>
         <textarea id="input" rows="1" aria-label="Message"></textarea>

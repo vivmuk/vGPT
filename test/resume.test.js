@@ -75,6 +75,21 @@ test('a tool cut off by a restart is reported to the model', async () => {
   assert.match(last.at(-1).content, /restarted before this finished/);
 });
 
+test('a run that stopped at its limit can still be continued after a restart', async () => {
+  mock.script.length = 0;
+  for (let i = 0; i < 20; i++) mock.script.push({ tools: [['web_search', { query: `q${i}` }]] });
+  mock.script.push({ content: 'So far' });
+  await start(id('9'), { ...ask('dig'), settings: { maxSteps: 20 } });
+  const end = (await follow(id('9'))).at(-1); assert.equal(end.more, 20);
+  await until(() => /"more":20/.test(snap(id('9')))); assert.ok(!snap(id('9')).includes('secret-user-key'));
+  await down('SIGKILL'); mock.script.push({ content: 'The rest' }); await boot();
+  const r = await fetch(`${base}/api/agent/runs/${id('9')}/extend`, { method: 'POST', headers: KEY, body: '{}' });
+  assert.deepEqual(await r.json(), { ok: true, maxSteps: 40, reopened: true });
+  const ev = await follow(id('9'), end.n + 1); assert.match(ev.filter(e => e.type === 'text').map(e => e.d).join(''), /The rest/);
+  const last = mock.calls.filter(c => c.url === '/chat/completions').at(-1).body.messages;
+  assert.equal(last.filter(m => m.role === 'tool').length, 20); assert.match(last.at(-1).content, /added 20 tool calls/);
+});
+
 test('direct chats run on the server too', async () => {
   mock.script.push({ reasoning: 'hm', content: 'Direct answer', delay: 200 });
   const r = await start(id('6'), { chat: { model: 'kimi-k3', temperature: 0.3, messages: [{ role: 'user', content: 'hi' }] } });

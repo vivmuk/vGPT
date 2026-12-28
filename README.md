@@ -15,8 +15,20 @@ or 100 tool calls. You never choose a model.
 - The run happens on the server, so you can close the tab or lock your phone and pick
   it up again later.
 - Send a message while it works to change direction.
+- When tool calls run low it offers to add more. If you were away and it stopped at the
+  limit, *Keep going* carries on with everything it already has, up to 500 calls in all.
 - It asks before spending more than your threshold on one item, and stops using tools
   at your spending limit for the request.
+
+**Swarm**. The same agent with a team: up to 8 specialists at once, spread over different
+models, passing findings to each other, with one lead comparing what they bring back. It
+costs more than Agent, and shares the same call and spending limits.
+
+*More options* sets the thinking depth, media quality, lead model, spending, which tools it
+may use, and instructions added to every request.
+
+Under each answer: copy, a run report (tokens per second, tokens, cost and every model
+used), and the reasoning traces as Markdown or JSON.
 
 **Direct**. Talk to any single Venice model with its full set of parameters: chat, image,
 image editing, video, music, speech and transcription. *Try another model* answers the

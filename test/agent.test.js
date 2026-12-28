@@ -71,7 +71,7 @@ test('every call reports what went in, what came back, and what it cost', async 
   const [img, team] = r.of('tool_start').map(s => [s, r.of('tool_end').find(e => e.id === s.id)]);
   assert.equal(img[0].args.prompt, 'a kite'); assert.match(img[1].out, /Created img_1/); assert.ok(img[1].cost >= 0.05);
   assert.equal(team[0].args.tasks[0].instructions, 'find a');
-  const log = r.of('sub_log'); assert.deepEqual(log.map(e => e.kind), ['model', 'tool', 'model']);
+  const log = r.of('sub_log'); assert.deepEqual(log.map(e => e.kind), ['model', 'tool', 'model', 'answer']);
   assert.equal(log[1].name, 'web_search'); assert.match(log[1].out, /Alpha facts/);
   const m = r.of('model'); assert.equal(m.length, 2); assert.equal(m[0].in, 100); assert.ok(m[0].model && m[0].usd != null);
 });
@@ -133,6 +133,57 @@ test('delegate runs specialists in parallel and counts their calls', async () =>
   assert.match(chats().at(-1).body.messages.at(-1).content, /## A\nSub finding[\s\S]*## B\nSub finding/);
 });
 
+test('a swarm spreads over models and passes findings along', async () => {
+  const tasks = ['A', 'B', 'C', 'D', 'E', 'F'].map(t => ({ title: t, instructions: `look into ${t}`, specialist: 'reasoning' }));
+  mock.script.push({ tools: [['delegate', { tasks }]] }, { content: 'Agreed' });
+  const r = await run('compare six things', { settings: { swarm: true, maxSteps: 50 } });
+  assert.equal(r.done.status, 'done');
+  assert.ok(new Set(r.of('sub').map(e => e.model)).size >= 2, 'different models');
+  assert.equal(r.of('sub_log').filter(e => e.kind === 'share').length, 6);
+  assert.equal(r.of('step').at(-1).used, 7, 'sharing is free');
+  const heard = mock.calls.filter(c => c.url === '/chat/completions' && c.body.messages.some(m => /^\[Swarm\]/.test(m.content)));
+  assert.equal(heard.length, 6); assert.ok(heard.every(c => { const own = c.body.messages[1].content.at(-1); return !c.body.messages.find(m => /^\[Swarm\]/.test(m.content)).content.includes(`- ${own}:`); }), 'nobody hears themselves');
+  assert.match(chats()[0].body.messages[0].content, /Swarm mode/);
+});
+
+const looks = (n) => Array.from({ length: n }, (_, i) => ({ tools: [['web_search', { query: `q${i}-${Math.random()}` }]] }));
+const extend = (id, headers) => post(`/api/agent/runs/${id}/extend`, {}, headers);
+test('near the limit it offers more calls, and taking them keeps the run going', async () => {
+  mock.script.push(...looks(22), { content: 'Finished properly' });
+  let said; const r = await run('dig', { settings: { maxSteps: 20 } }, async (e, id) => { if (e.type === 'low' && !said) said = await extend(id); });
+  assert.deepEqual(r.of('low').map(e => [e.left, e.add]), [[3, 20]]);
+  assert.equal(said.body.maxSteps, 40); assert.equal(r.of('limit').length, 0); assert.equal(r.of('step').length, 22);
+  assert.match(r.text, /Finished properly/); assert.equal(r.done.more, undefined);
+  assert.ok(chats().at(-1).body.messages.some(m => /The user added 20 tool calls/.test(m.content)));
+});
+test('a run that stopped at the limit can be continued with everything it knew', async () => {
+  mock.script.push(...looks(20), { content: 'So far.' });
+  const r = await run('dig', { settings: { maxSteps: 20 } });
+  assert.equal(r.of('limit').length, 1); assert.equal(r.done.more, 20);
+  assert.equal((await extend(r.id, { ...KEY, 'x-venice-key': 'someone-else' })).status, 401);
+  mock.calls.length = 0; mock.script.push(...looks(1), { content: 'The rest.' });
+  assert.equal((await extend(r.id)).status, 200);
+  const ev = await events(r.id, { from: r.done.n + 1 });
+  assert.equal(ev[0].type, 'more'); assert.equal(ev.at(-1).status, 'done'); assert.equal(ev.filter(e => e.type === 'step').at(-1).used, 21);
+  assert.equal(chats()[0].body.messages.filter(m => m.role === 'tool').length, 20); assert.notEqual(chats()[0].body.tool_choice, 'none');
+  assert.equal((await extend(r.id)).status, 409, 'it finished, so there is nothing to continue');
+});
+test('calls can be added automatically, but never on the shared key', async () => {
+  mock.script.push(...looks(23), { content: 'ok' });
+  const r = await run('dig', { settings: { maxSteps: 20, whenOut: 'auto' } });
+  assert.equal(r.of('step').length, 23); assert.equal(r.of('low').length, 0); assert.equal(r.of('more').length, 1);
+  mock.script.push(...looks(20), { content: 'end' });
+  const shared = await post('/api/agent/runs', { messages: [{ role: 'user', content: 'dig' }], settings: { maxSteps: 100, whenOut: 'auto' } }, { 'content-type': 'application/json' });
+  const ev = await events(shared.body.id);
+  assert.equal(ev.filter(e => e.type === 'step').length, 20); assert.equal(ev.filter(e => ['low', 'more'].includes(e.type)).length, 0); assert.equal(ev.at(-1).more, undefined);
+});
+test('agent options reach the run', async () => {
+  mock.script.push({ tools: [['generate_image', { prompt: 'x', quality: 'best' }], ['web_search', { query: 'x' }]] }, { content: 'ok' });
+  const r = await run('draw', { settings: { off: ['web', 'constructor'], quality: 'draft', instructions: 'Always answer in French.' } });
+  const c = chats()[0].body; assert.ok(!c.tools.some(t => t.function.name === 'read_url')); assert.match(c.messages[0].content, /Always answer in French/);
+  assert.equal(mock.calls.find(x => x.url === '/image/generate').body.model, 'z-image-turbo');
+  assert.match(r.of('tool_end').find(e => !e.ok).error, /turned this tool off/);
+});
 test('steering reaches the model before its next step', async () => {
   mock.script.push({ tools: [['web_search', { query: 'x' }]], delay: 150 }, { content: 'Adjusted' });
   const r = await run('look up x', {}, (e, id) => e.type === 'route' && post(`/api/agent/runs/${id}/steer`, { text: 'make it blue' }));

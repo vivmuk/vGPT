@@ -3,6 +3,8 @@
 import { el, icon, button, iconButton, esc, host, usd, secs, copy, fill } from './util.js';
 import { md } from './md.js';
 import { typeInfo } from './models.js';
+import { swarmStage } from './stage.js';
+import { tally, speed, openReport, saveTrace } from './report.js';
 
 const q = (s, n = 90) => (s ? `“${String(s).length > n ? String(s).slice(0, n).trim() + '…' : s}”` : '');
 const count = (v) => (Array.isArray(v) ? v.length : +v || 0);
@@ -104,8 +106,8 @@ function toolRow(b, ctx) {
         subs.forEach((s, i) => {
           const k = kids[i] ||= { box: el('section', { class: 'part spec' }), head: el('h6'), rows: [] };
           if (!k.rows.length && !k.box.childNodes.length) k.box.append(k.head);
-          k.head.textContent = `${s.title}${s.status === 'done' ? '' : s.status === 'failed' ? ': failed' : ': working'}`;
-          (s.log || []).forEach((e, j) => { if (k.rows[j]) return; const x = e.kind === 'model' ? thinkRow({ text: e.text, use: e.use }, ctx) : toolRow({ name: e.name, args: e.args, status: e.ok ? 'done' : 'failed', ms: e.ms, cost: e.cost, out: e.out }, ctx); x.sync(false); k.rows[j] = x; k.box.append(x.node); });
+          k.head.textContent = `${s.title}${s.model ? `, ${s.model}` : ''}${s.status === 'done' ? '' : s.status === 'failed' ? ': failed' : ': working'}`;
+          (s.log || []).forEach((e, j) => { if (k.rows[j]) return; const x = e.kind === 'share' ? noteRow({ text: `Told the others: ${e.text}` }) : e.kind === 'answer' ? { node: part('Reported back', el('div', { class: 'prose small', html: md(e.text) })), sync() {} } : e.kind === 'model' ? thinkRow({ text: e.text, use: e.use }, ctx) : toolRow({ name: e.name, args: e.args, status: e.ok ? 'done' : 'failed', ms: e.ms, cost: e.cost, out: e.out }, ctx); x.sync(false); k.rows[j] = x; k.box.append(x.node); });
         });
         fill(n, b.error && el('p', { class: 'why', text: b.error }), subs.length ? kids.map(k => k.box) : '', part('What it was asked', inputs(b.args)),
           b.sources?.length && part('Sources', links(b.sources)), b.text ? part('What came back', el('div', { class: 'prose small', html: md(b.text) })) : b.out ? part('What came back', raw(b.out)) : '');
@@ -125,8 +127,8 @@ const planNode = (b) => el('ol', { class: 'plan', 'aria-label': 'Plan' }, b.step
 
 const LONG = 12; // a finished run with more rows than this folds to one line
 function group(ctx, turn) {
-  const rows = el('div', { class: 'rows' }), outs = el('div', { class: 'outs' }), asks = el('div'), all = button('', 'down', () => { folded = false; asked = true; fold(); }, 'btn quiet unfold');
-  const node = el('div', { class: 'group' }, all, rows, asks, outs), cache = new Map(), made = new Map(), waiting = new Map();
+  const rows = el('div', { class: 'rows' }), outs = el('div', { class: 'outs' }), asks = el('div'), crew = el('div'), all = button('', 'down', () => { folded = false; asked = true; fold(); }, 'btn quiet unfold');
+  const node = el('div', { class: 'group' }, all, rows, crew, asks, outs), stages = new Map(), cache = new Map(), made = new Map(), waiting = new Map();
   let folded = false, asked = false; const fold = () => { rows.hidden = folded; all.hidden = !folded; }; fold();
   rows.addEventListener('toggle', () => { asked = true; }, true);
   return { node, sync(blocks, live) {
@@ -137,13 +139,16 @@ function group(ctx, turn) {
       if (c.key !== key) { c.key = key; c.r.sync(now); }
       if (b.approval && !waiting.has(b)) { const n = approvalCard(b, turn, ctx); waiting.set(b, n); asks.append(n); }
       if (!b.approval && waiting.has(b)) { waiting.get(b).remove(); waiting.delete(b); }
+      const team = b.status === 'running' && b.subs?.filter(Boolean);
+      if (team?.length > 1) { let s = stages.get(b); if (!s) { s = swarmStage(); stages.set(b, s); crew.append(s.node); } s.sync(team); }
+      else if (stages.has(b)) { stages.get(b).node.remove(); stages.delete(b); }
       for (const f of b.recs || []) {
         const old = f.kind === 'artifact' && ctx.chat.files[f.handle]?.id !== f.id, m = made.get(f.id);
         if (m && m.old === old) continue;
         const n = ctx.card(f, old); m ? m.n.replaceWith(n) : outs.append(n); made.set(f.id, { n, old });
       }
     });
-    for (const [b, c] of cache) if (!blocks.includes(b)) { c.r.node.remove(); cache.delete(b); } // withdrawn after a restart
+    for (const [b, c] of cache) if (!blocks.includes(b)) { c.r.node.remove(); cache.delete(b); stages.get(b)?.node.remove(); stages.delete(b); } // withdrawn after a restart
     const over = turn.status !== 'running' && blocks.length > LONG && !asked;
     if (over !== folded) { folded = over; if (over) all.lastChild.textContent = `Show all ${blocks.length} steps`; fold(); }
     outs.classList.toggle('multi', made.size > 1 && [...outs.children].every(n => n.classList.contains('image')));
@@ -185,16 +190,20 @@ export function assistantTurn(t, ctx) {
     wait.hidden = !live || segs.length > 0;
     node.classList.toggle('live', live);
 
-    const key = [t.status, t.error?.message, t.cost, ctx.isLast(t)].join('|');
+    const key = [t.status, t.error?.message, t.cost, t.more, ctx.isLast(t)].join('|');
     if (live ? footKey === 'live' : key === footKey) return; footKey = live ? 'live' : key;
     err.replaceChildren(...(t.error ? [el('div', { class: 'error', role: 'alert' }, el('p', { text: t.error.message }), ['key', 'credits', 'FREE_LIMIT', 'NO_API_KEY'].includes(t.error.code) && button('Open settings', 'key', ctx.settings))] : t.status === 'stopped' ? [el('p', { class: 'note', text: 'Stopped.' })] : []));
     if (live) return fill(foot);
-    const m = t.metrics || {}, said = text(t), tok = (t.tin || 0) + (t.tout || 0) || m.tokens;
+    const said = text(t), r = tally(t), tok = r.in + r.out;
     fill(foot,
+      t.more > 0 && ctx.isLast(t) && el('div', { class: 'more-calls' }, el('p', { text: 'It stopped at the tool call limit. It can carry on from here with everything it has so far.' }), button(`Keep going with ${t.more} more calls`, null, () => ctx.extend(t), 'btn primary')),
       said && iconButton('Copy reply', 'copy', () => copy(said)),
+      r.models.length > 0 && iconButton('Run report', 'info', () => openReport(t, ctx.chat)),
+      t.blocks.some(b => b.t === 'reason') && iconButton('Download reasoning', 'download', () => saveTrace(ctx.chat, [t])),
       ctx.isLast(t) && iconButton('Try again', 'retry', () => ctx.retry(t)),
       ctx.isLast(t) && t.mode === 'direct' && button('Try another model', 'split', () => ctx.compare(t), 'btn quiet'),
-      el('span', { class: 'stats', text: dot([t.steps && `${t.steps} tool ${t.steps === 1 ? 'call' : 'calls'}`, t.ms && secs(t.ms), m.ttft && `first token ${(m.ttft / 1000).toFixed(1)}s`, m.tps && `${m.tps.toFixed(0)} tok/s`, tok && `${num(tok)} tokens`, t.cost != null && usd(t.cost)]) }));
+      el('span', { class: 'stats', text: dot([speed(r.tps), t.steps && `${t.steps} tool ${t.steps === 1 ? 'call' : 'calls'}`, t.ms && secs(t.ms), tok && `${num(tok)} tokens`, t.cost != null && usd(t.cost)]) }),
+      r.models.length > 0 && el('span', { class: 'stats', text: r.models.map(x => x.model).join(', ') }));
   }
   sync();
   return { node, sync };
