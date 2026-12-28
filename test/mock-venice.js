@@ -63,11 +63,12 @@ function startMock({ delay = 0, png = PNG } = {}) {
       json({ error: 'not mocked: ' + url }, 404);
     });
   });
-  function sse(res, { content = '', reasoning = '', tools = [], finish }) {
+  async function sse(res, { content = '', reasoning = '', tools = [], finish, pace = 0 }) {
+    const beat = () => pace && new Promise(r => setTimeout(r, pace));
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (o) => res.write(`data: ${JSON.stringify(o)}\n\n`);
-    if (reasoning) send({ choices: [{ delta: { reasoning_content: reasoning } }] });
-    for (const part of content.match(/[\s\S]{1,12}/g) || []) send({ choices: [{ delta: { content: part } }] });
+    for (const part of (pace ? reasoning.match(/[\s\S]{1,24}/g) : reasoning && [reasoning]) || []) { send({ choices: [{ delta: { reasoning_content: part } }] }); await beat(); }
+    for (const part of content.match(/[\s\S]{1,12}/g) || []) { send({ choices: [{ delta: { content: part } }] }); await beat(); }
     tools.forEach(([n, a], i) => {
       const s = typeof a === 'string' ? a : JSON.stringify(a), mid = Math.floor(s.length / 2);
       send({ choices: [{ delta: { tool_calls: [{ index: i, id: `c${Math.random().toString(36).slice(2)}`, type: 'function', function: { name: n, arguments: s.slice(0, mid) } }] } }] });

@@ -18,11 +18,26 @@ export function apply(turn, ev, chat) {
     }
     case 'plan': { const b = B.find(x => x.t === 'plan'); if (b) { b.steps = ev.steps; touch(b); } else B.push({ t: 'plan', steps: ev.steps }); break; }
     case 'tool_start': B.push({ t: 'tool', id: ev.id, name: ev.name, args: ev.args, status: 'running' }); break;
+    // What each model call cost and took, attached to the thinking that came out of it.
+    case 'model': {
+      let b = last(B); turn.tin = (turn.tin || 0) + (ev.in || 0); turn.tout = (turn.tout || 0) + (ev.out || 0);
+      if (b?.t === 'text' && !b.text.trim()) b = B.at(-2);
+      if (b?.t === 'text') b = B.slice(turn.mark || 0).findLast(x => x.t === 'reason' && !x.use);
+      else if (b?.t !== 'reason' || b.use) B.push(b = { t: 'reason', text: '' });
+      if (b) { b.use = { model: ev.model, in: ev.in, cached: ev.cached, out: ev.out, think: ev.think, ms: ev.ms, usd: ev.usd }; touch(b); }
+      turn.mark = B.length; break;
+    }
+    // A restart cut a model call short. It is asked again, so drop what it had half said.
+    case 'resumed': while (B.length > (turn.mark || 0) && ['text', 'reason'].includes(last(B).t)) B.pop(); break;
+    case 'chat_end':
+      turn.metrics = ev.metrics; if (ev.sources?.length) turn.sources = ev.sources;
+      if (ev.cut) B.push({ t: 'note', text: 'The reply hit its output limit. Raise “Max output tokens” or ask it to continue.' }); break;
     case 'tool_progress': { const b = tool(ev.id); if (b) { b.f = ev.f; touch(b); } break; }
-    case 'sub': { const b = tool(ev.id); if (b) { (b.subs ||= [])[ev.i] = { title: ev.title, status: ev.status, text: ev.text || b.subs[ev.i]?.text }; touch(b); } break; }
+    case 'sub': { const b = tool(ev.id); if (b) { (b.subs ||= [])[ev.i] = { title: ev.title, status: ev.status, text: ev.text || b.subs[ev.i]?.text, log: b.subs[ev.i]?.log || [] }; touch(b); } break; }
+    case 'sub_log': { const b = tool(ev.id), s = b?.subs?.[ev.i]; if (s) { const { type, id, i, n, ...e } = ev; s.log.push(e); touch(b); } break; }
     case 'tool_end': {
       const b = tool(ev.id); if (!b) break;
-      Object.assign(b, { status: ev.ok ? 'done' : 'failed', ms: ev.ms, error: ev.error, sources: ev.sources, model: ev.model, text: ev.text, files: ev.files?.map(f => f.handle), recs: ev.files });
+      Object.assign(b, { status: ev.ok ? 'done' : 'failed', ms: ev.ms, error: ev.error, sources: ev.sources, model: ev.model, text: ev.text, out: ev.out, cost: ev.cost, files: ev.files?.map(f => f.handle), recs: ev.files });
       for (const f of ev.files || []) { chat.files[f.handle] = f; keepFile(f, chat.id).catch(e => console.warn('keep file', e)); }
       touch(b); break;
     }
@@ -42,34 +57,49 @@ export function apply(turn, ev, chat) {
   }
 }
 
+// The id is chosen here and saved first, so a run started a moment before the
+// page closed can still be found, and a lost reply can be asked for again.
 export async function start(turn, chat, payload) {
-  const r = await withFiles(() => postJson('/api/agent/runs', { chatId: chat.id, files: Object.values(chat.files), ...payload }));
-  turn.runId = r.id; turn.max = r.maxSteps; turn.next = 0;
+  for (let tries = 0; ; tries++) {
+    try {
+      const r = await withFiles(() => postJson('/api/agent/runs', { id: turn.runId, chatId: chat.id, files: Object.values(chat.files), ...payload }));
+      turn.max = r.maxSteps; return;
+    } catch (e) { if (!e.offline || tries >= 3) throw e; await pause(1000 * 2 ** tries); }
+  }
 }
 
 const wake = new Set();
-addEventListener('online', () => wake.forEach(f => f()));
-document.addEventListener('visibilitychange', () => { if (!document.hidden) wake.forEach(f => f()); });
+let left = 0;
+const awake = () => wake.forEach(f => f());
+addEventListener('online', awake);
+// Phones freeze sockets in the background, so reconnect at once on return rather than wait for a timeout.
+document.addEventListener('visibilitychange', () => { if (document.hidden) left = Date.now(); else if (Date.now() - left > 3000) awake(); });
 const pause = (ms) => new Promise(r => { const f = () => { clearTimeout(t); wake.delete(f); r(); }; const t = setTimeout(f, ms); wake.add(f); });
 
 export async function follow(turn, chat, changed) {
   let misses = 0;
   while (turn.status === 'running') {
+    let cut;
     try {
       const res = await api(`/api/agent/runs/${turn.runId}/events?from=${turn.next || 0}`);
       const rd = res.body.getReader(), dec = new TextDecoder(); let buf = '';
+      cut = () => rd.cancel().catch(() => {}); wake.add(cut);
       // The server sends a heartbeat every 15 s, so silence means a dead socket.
       for (;;) {
-        let t; const { value, done } = await Promise.race([rd.read(), new Promise((_, no) => { t = setTimeout(() => { rd.cancel().catch(() => {}); no(new Error('stalled')); }, 45_000); })]).finally(() => clearTimeout(t));
+        let t; const { value, done } = await Promise.race([rd.read(), new Promise((_, no) => { t = setTimeout(() => { cut(); no(new Error('stalled')); }, 45_000); })]).finally(() => clearTimeout(t));
         if (done) break;
         misses = 0; buf += dec.decode(value, { stream: true });
         const parts = buf.split('\n\n'); buf = parts.pop();
         for (const p of parts) if (p.startsWith('data: ')) apply(turn, JSON.parse(p.slice(6)), chat);
         turn.offline = false; changed();
       }
-      if (turn.status === 'running') await pause(500);
+      wake.delete(cut);
+      if (turn.status === 'running') await pause(300);
     } catch (e) {
-      if (e.status === 404) { turn.status = 'error'; turn.error = { message: 'The server restarted while this was running, so it stopped here. Anything already made is saved.' }; break; }
+      wake.delete(cut);
+      if (e.status === 404 || e.status === 401) {
+        turn.status = 'error'; turn.error = e.status === 401 ? { message: e.message, code: 'key' } : { message: 'This run is no longer on the server, so it stopped here. Anything already made is saved.' }; break;
+      }
       misses++; turn.offline = misses > 1; changed();
       await pause(Math.min(1000 * 2 ** misses, 15_000));
     }
@@ -80,31 +110,4 @@ export const stop = (turn) => postJson(`/api/agent/runs/${turn.runId}/stop`, {})
 export const approve = (turn, approval, ok) => postJson(`/api/agent/runs/${turn.runId}/approve`, { approval, ok });
 export const steer = (turn, text) => postJson(`/api/agent/runs/${turn.runId}/steer`, { text });
 
-// ── direct chat with one model ──
-export async function streamChat(turn, body, changed, signal) {
-  const t0 = performance.now(); let first, usage, cost, cites;
-  const add = (t, d) => { first ||= performance.now(); let b = last(turn.blocks); if (b?.t !== t) turn.blocks.push(b = { t, text: '' }); b.text += d; touch(b); };
-  const r = await api('/api/chat', { method: 'POST', body, signal });
-  const eat = (l) => {
-    if (!l.startsWith('data:')) return; let j; try { j = JSON.parse(l.slice(5)); } catch { return; }
-    if (j.error) throw new Error(j.error.message || j.error);
-    if (j.usage) usage = j.usage; if (j.cost) cost = j.cost.usd;
-    if (j.venice_parameters?.web_search_citations?.length) cites = j.venice_parameters.web_search_citations;
-    const d = j.choices?.[0]?.delta || j.choices?.[0]?.message || {};
-    const think = d.reasoning_content || d.reasoning;
-    if (think) add('reason', think); if (d.content) add('text', d.content);
-    if (j.choices?.[0]?.finish_reason === 'length') turn.cut = true;
-  };
-  if ((r.headers.get('content-type') || '').includes('json')) eat('data:' + await r.text());
-  else {
-    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
-    for (;;) { const { value, done } = await rd.read(); if (done) break; buf += dec.decode(value, { stream: true }); const ls = buf.split('\n'); buf = ls.pop(); ls.forEach(eat); changed(); }
-    if (buf) eat(buf);
-  }
-  if (cites) turn.sources = cites.map(c => ({ title: c.title, url: c.url }));
-  const end = performance.now(), out = usage?.completion_tokens;
-  turn.metrics = { ttft: first && first - t0, tps: out && first && end > first ? out / ((end - first) / 1000) : null, tokens: usage?.total_tokens };
-  turn.cost = cost; turn.ms = end - t0;
-  if (turn.cut) turn.blocks.push({ t: 'note', text: 'The reply hit its output limit. Raise “Max output tokens” or ask it to continue.' });
-  if (!turn.blocks.some(b => b.t === 'text')) throw new Error('The model returned an empty reply.');
-}
+export const forget = (turn) => api(`/api/agent/runs/${turn.runId}`, { method: 'DELETE' });
