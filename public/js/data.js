@@ -114,7 +114,10 @@ export async function loadCatalog() {
   catalog.error = null;
   try { catalog.shared = !!(await getJson('/api/config')).sharedKey; } catch {}
   if (!account.key && !catalog.shared) { catalog.ready = true; return; }
-  try { catalog.models = (await getJson('/api/models?type=all')).data || []; } catch (e) { catalog.error = e; }
+  try {
+    const result = await getJson('/api/models?type=all');
+    catalog.models = result.data || []; catalog.at = result.at;
+  } catch (e) { catalog.error = e; }
   catalog.ready = true;
   getJson('/api/image/styles').then(s => { catalog.styles = s.data || []; }).catch(() => {});
 }

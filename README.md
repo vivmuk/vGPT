@@ -108,9 +108,41 @@ public/
 test/                Agent tests and the mock Venice API
 ```
 
-**Routing** has two levels. Obvious requests are sorted by rules at no cost; the rest go to a
-small, fast model that returns a tier (fast, balanced or max). Models are then matched
-against the live Venice catalogue, so new releases are picked up and retired ones skipped.
+### Adaptive model routing
+
+Open **Settings → Model dashboard** to compare results, rate models, choose routing
+priorities and inspect the latest 100 changes. Speed is the default. It classifies
+requests locally. Balanced, Quality and Lower cost can ask a small model to help.
+The router checks task compatibility and privacy before ranking candidates. Quality
+scores use catalog traits and any available synthetic checks. Measured latency
+starts influencing a model's ranking after three successful calls.
+
+Venice supplies the catalog. A visible idle tab checks for changes every five minutes.
+Concurrent requests share refreshes and use the previous catalog for up to 30 minutes.
+The first load and expired catalogs wait for Venice. New compatible models enter
+automatic selection by default. Turn off auto-adoption to hold new IDs for manual
+selection. Beta routing requires opt-in. A new API workflow or input format can
+still require a code change.
+
+Personal keys have separate profiles under `DATA_DIR/routing` (or the app's default
+data directory). Profiles contain model metadata, settings, aggregate results, ratings,
+change history and a benchmark ledger. They omit prompts, outputs and API keys.
+Disabling learning pauses collection and ignores prior call statistics and ratings.
+Shared access has no personal learning or paid checks.
+
+**Optional paid checks** start disabled with a $0 monthly budget. Enabling them
+requires a personal key, a positive budget and confirmation. Idle checks send one
+synthetic request at a time, up to three per eligible private text model per catalog
+specification. Media performance comes from actual jobs. The monthly UTC ledger
+reserves estimated charges before each check and retains estimates when billing
+data is missing. Use a persistent volume and one server instance to keep the ledger
+consistent. Use provider-side spending controls for a hard limit.
+
+Run `node --test test/*.test.js` for regressions. To compare warm routing against
+the previous implementation, export `lib/router.js` from commit `e5138cc` as
+`baseline-router.cjs` and run `node scripts/bench-routing.js baseline-router.cjs`.
+This synthetic test measures setup and four cached selections over 480 models.
+It excludes network and generation time.
 
 **Long runs** append every event to a log. The browser replays from the last event it saw
 after a reload or dropped connection. When the context fills up, older steps are summarised.

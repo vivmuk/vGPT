@@ -1,0 +1,122 @@
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os'), path = require('node:path');
+const E = require('../lib/evolution');
+const { pickText, pickMedia, routeRequest, pickTeam } = require('../lib/router');
+const { probe } = require('../lib/probes');
+const model = (id, price = 1, created = 1, extra = {}) => ({ id, created, type:'text', model_spec:{
+  privacy:'private', capabilities:{supportsFunctionCalling:true}, pricing:{input:{usd:price},output:{usd:price}}, ...extra
+}});
+let dir;
+before(async()=>{dir=await fs.mkdtemp(path.join(os.tmpdir(),'vgpt-routing-'));});
+after(async()=>{await fs.rm(dir,{recursive:true,force:true});});
+async function make(t, models, shared = false) {
+  const p = await E.openProfile(t.name.replace(/[^a-z0-9]/gi,''),dir,shared);
+  E.install(p,models);
+  t.after(async()=>{clearTimeout(p.timer); clearTimeout(p.invalidate);await p.writes.catch(()=>{});});
+  return p;
+}
+test('monthly limits preserve whole cents and round sub-cent inputs down', async t=>{
+  const p=await make(t,[model('a')]);
+  await E.configure(p,{budget:.29});
+  assert.equal(p.data.settings.budget,.29);
+  await E.configure(p,{budget:1.239});
+  assert.equal(p.data.settings.budget,1.23);
+});
+test('speed avoids classification requests while balanced preserves the original router',async t=>{
+  const list=[model('fast'),model('better')],p=await make(t,list);
+  let n=0;
+  const api={chatOnce:async()=>{n++;return {content:'{"tier":"max"}'}}};
+  assert.equal((await routeRequest(api,list,{text:'Rewrite my message'})).tier,'fast');
+  assert.equal((await routeRequest(api,list,{text:'debug this architecture'})).tier,'max');
+  assert.equal(n,0);
+  await E.configure(p,{goal:'balanced'});
+  assert.equal((await routeRequest(api,list,{text:'Analyze a spreadsheet'})).tier,'max');
+  assert.equal(n,1);
+});
+test('hard constraints precede score and swarm can choose distinct models',async t=>{
+  const list=[model('normal'),model('beta',.01,999,{beta:true}),model('partner',.01,5,{privacy:'anonymized'}),model('offline',.001,4,{offline:true}),model('old',.003,7,{deprecation:'soon'}), model('other',2)];
+  const p=await make(t,list); await E.configure(p,{goal:'cost'});
+  assert.equal(pickText(list,'balanced').id,'partner');
+  assert.equal(pickText(list,'balanced',{privateOnly:true}).id,'normal');
+  assert.equal(pickText(list,'balanced',{needVision:true}),null);
+  assert.equal(new Set(pickTeam(list,'reasoning',3,{privateOnly:true}).map(m=>m.id)).size,2);
+  await E.configure(p,{beta:true});assert.equal(pickText(list,'fast',{privateOnly:true}).id,'beta');
+});
+test('catalog differences, release preference and paused adoption persist across restart',async t=>{
+  const p=await make(t,[model('a'),model('removed')]);
+  await E.configure(p,{discover:false,release:'newest'});
+  const list=[model('a',2),model('latest',1,1750000000)];
+  E.install(p,list);
+  assert.equal(pickText(list,'balanced').id,'a');
+  assert.deepEqual(E.view(p).paused,['latest']);
+  assert.deepEqual(p.data.events.slice(0,3).map(e=>e.action),['Removed','Discovered','Updated']);
+  await E.configure(p,{discover:true});assert.equal(pickText(list,'balanced').id,'latest');
+  const restored=await E.openProfile(path.basename(p.file,'.json'),dir);
+  assert.equal(restored.data.settings.release,'newest');
+  assert.ok(restored.data.events.length>=4);
+});
+test('warm rankings are reused, invalidate on feedback, ignore feedback when paused',async t=>{
+  const list=[model('a'),model('b')],p=await make(t,list);
+  assert.equal(pickText(list,'writing').id,'b');
+  const cached = [...p.cache.values()][0];pickText(list,'writing');
+  assert.equal([...p.cache.values()][0],cached);
+  E.rate(p,'a',1);assert.equal(pickText(list,'writing').id,'a');
+  for(let i=0;i<6;i++) E.observe(list,list[0],false);
+  p.cache.clear(); assert.equal(pickText(list,'writing').id,'b');
+  await E.configure(p,{learn:false});E.observe(list,list[0],true,234,1);
+  assert.equal(p.data.stats.a.ok,0);assert.equal(E.rate(p,'b',-1),false);
+});
+test('steady observed speed changes rankings, while a single timing cannot win',async t=>{
+  const list=[model('a'),model('b')],p=await make(t,list);
+  E.observe(list,list[0],true,10);assert.equal(pickText(list,'research').id,'b');
+  for(let i=0;i<4;i++) { E.observe(list,list[0],true,100);E.observe(list,list[1],true,9000); }
+  p.cache.clear();assert.equal(pickText(list,'research').id,'a');
+});
+test('per-request media constraints survive reuse of the same ranking',async t=>{
+  const list=['a','b'].map(id=>({...model(id),type:'inpaint'}));
+  await make(t,list);
+  for(const id of ['b','a','b'])assert.equal(pickMedia(list,'inpaint',{needs:m=>m.id===id}).id,id);
+});
+test('benchmarks are disabled by default, serialized and charged against a persistent budget',async t=>{
+  const list=[model('candidate',1),model('external',1,55,{privacy:'anonymized'})],p=await make(t,list);
+  let sent=0;
+  const client={json:async (url,body,opts)=>{
+    assert.equal(body.model,'candidate');assert.equal(opts.retries,0);assert.equal(body.messages.length,1);
+    sent++;return {choices:[{message:{content:'99'}}],cost:{usd:.009}};
+  }};
+  assert.equal(await probe(p,'example',true,client),false);
+  await E.configure(p,{benchmark:true,budget:.01});
+  p.active=1;assert.equal(await probe(p,'example',true,client),false);
+  p.active=0;
+  await Promise.all([probe(p,'example',true,client),probe(p,'example',true,client)]);
+  assert.equal(sent,1);assert.equal(p.data.probes.candidate.passed,1);
+  p.lastProbe=0;assert.equal(await probe(p,'example',true,client),false);
+  assert.equal(sent,1);
+  const disk=await fs.readFile(p.file,'utf8');
+  assert.ok(!disk.includes('example'));assert.ok(!disk.includes('messages'));
+  assert.ok(Math.abs(JSON.parse(disk).ledger.spent-.009)<1e-8);
+});
+test('shared profiles cannot enable benchmarks or collect ratings',async t=>{
+  const list=[model('s')],p=await make(t,list,true);
+  await assert.rejects(E.configure(p,{benchmark:true,budget:2}));
+  E.observe(list,list[0],true,30);assert.deepEqual(p.data.stats,{});
+  assert.equal(E.rate(p,'s',1),false);assert.equal(await probe(p,'shared'),false);
+});
+test('one catalog request per key on simultaneous cold misses, stale data during refresh',async t=>{
+  const {getCatalog,initCatalog}=require('../lib/venice');
+  initCatalog(dir,'trial');
+  const orig=global.fetch; t.after(()=>{global.fetch=orig;});
+  let count=0,release;
+  global.fetch=async(_url,{headers})=>{
+    count++;if(count===3) await new Promise(r=>{release=r;});
+    return Response.json({data:[model(headers.Authorization.endsWith('A')?'A':'B')]});
+  };
+  const [x,y,z]=await Promise.all([getCatalog('A'),getCatalog('A'),getCatalog('B')]);
+  assert.equal(count,2); assert.equal(x,y);assert.equal(z[0].id,'B');
+  const p=E.profile(x); p.at=Date.now()-301000;
+  assert.equal(await getCatalog('A'),x);assert.equal(count,3);
+  const refresh=getCatalog('A',{wait:true});release();await refresh;assert.equal(count,3);
+  clearTimeout(p.timer);clearTimeout(E.profile(z).timer);
+});

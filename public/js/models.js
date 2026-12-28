@@ -26,8 +26,8 @@ export function current(type = settings.direct.type) {
 }
 export function price(m) {
   const p = spec(m).pricing; if (!p) return m?.type === 'video' ? 'quoted per clip' : '';
-  const d = (n) => `$${n < 0.01 ? n.toPrecision(1) : +n.toFixed(3)}`;
-  if (m.type === 'text') return p.input ? `${d(p.input.usd)} in · ${d(p.output.usd)} out /1M` : '';
+  const d = (n) => Number.isFinite(n) ? `$${n < 0.01 ? n.toPrecision(1) : +n.toFixed(3)}` : '—';
+  if (m.type === 'text') return p.input ? `${d(p.input.usd)} in · ${d(p.output?.usd)} out /1M` : '';
   if (p.generation) return `${d(p.generation.usd)} each`;
   if (p.inpaint) return `${d(p.inpaint.usd)} each`;
   const r = p.resolutions && Object.values(p.resolutions)[0]; if (r?.usd != null) return `from ${d(r.usd)}`;
