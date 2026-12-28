@@ -52,18 +52,20 @@ export function openRouting(redraw) {
     const discover=toggle('Auto-adopt new releases',o.discover,'When off, new IDs remain visible for manual selection. Existing IDs still get availability updates.');
     const beta=toggle('Include beta models',o.beta,'Allow experimental models in automatic routing.');
     const learn=toggle('Learn from calls and ratings',o.learn,'Use aggregate latency, cost, service errors and your model ratings. Turning this off pauses collection and ignores these signals.');
-    const benchmark=toggle('Benchmark text models while idle',o.benchmark,'Up to three short synthetic checks per eligible private text model, one call per five-minute idle check while this app is open. Uses your Venice credits.');
-    const budget=el('input',{type:'number',min:'0',step:'.01',max:'100',value:o.budget});
+    const benchmark=toggle('Weekly Venice model checks',o.benchmark,
+      'Up to three short tests per new or updated private text model. '+(info.scheduled?'Runs on the server, even with the app closed.':'Runs on the next idle visit when due.'));
+    const budget=el('input',{type:'number',min:'0',step:'.01',max:'10',value:o.budget});
     const group=el('fieldset',{class:'fields',disabled:info.shared,style:'border:0;padding:0;min-width:0'},
       field('Optimize for',goal,'Speed uses local task classification. Other modes can call a separate routing model.'),
       field('Release preference',release),discover,beta,learn,benchmark,
-      field('Monthly benchmark budget (USD)',budget,'Zero disables probes. Charges are estimated from published prices when actual cost is unavailable. Set a Venice key spending limit for a hard cap.'),
-      hint(info.ledger.month+' UTC · '+money(info.ledger.spent)+' spent or reserved'),
+      field('Monthly benchmark budget (DIEM)',budget,'Maximum 10 DIEM per UTC month. Zero disables checks. We verify your DIEM balance before each test. Venice may use other funds if the balance changes.'),
+      o.benchmark && hint(info.running ? 'Checking models…' : info.nextCheck && info.nextCheck>Date.now() ? 'Next check due '+when(info.nextCheck) : 'Due at the next idle check'),
+      hint(info.ledger.month+' UTC · '+Number(info.ledger.spent).toFixed(4)+' DIEM spent or reserved'),
       button('Save preferences',null,async()=>{
         const checked=label=>label.querySelector('input').checked;
-        if (!budget.checkValidity() || (checked(benchmark) && !(+budget.value>0))) return toast('Enter a monthly budget between $0.01 and $100 to enable benchmarks.','err');
+        if (!budget.checkValidity() || (checked(benchmark) && !(+budget.value>0))) return toast('Enter a monthly budget between 0.01 and 10 DIEM to enable benchmarks.','err');
         if (checked(benchmark) && (!o.benchmark || +budget.value>o.budget) &&
-          !await confirmBox('Allow paid model checks?', 'Use your Venice key for synthetic text checks with a monthly budget of $'+Number(budget.value).toFixed(2)+' UTC. The budget renews each month until disabled.','Enable checks')) return;
+          !await confirmBox('Allow paid model checks?', 'Run weekly synthetic tests with a budget of '+Number(budget.value).toFixed(2)+' DIEM per UTC month until disabled. Venice may use other funds if your balance changes.','Enable checks')) return;
         if(await send('settings',{settings:{goal:goal.value,release:release.value,discover:checked(discover),beta:checked(beta),
           learn:checked(learn),benchmark:checked(benchmark),budget:Number(budget.value)}})) {draw();toast('Routing preferences saved');}
       },'btn primary'));

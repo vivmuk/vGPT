@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os'), path = require('node:path');
 const E = require('../lib/evolution');
 const { pickText, pickMedia, routeRequest, pickTeam } = require('../lib/router');
-const { probe } = require('../lib/probes');
+const { probe, schedule } = require('../lib/probes');
 const model = (id, price = 1, created = 1, extra = {}) => ({ id, created, type:'text', model_spec:{
   privacy:'private', capabilities:{supportsFunctionCalling:true}, pricing:{input:{usd:price},output:{usd:price}}, ...extra
 }});
@@ -80,19 +80,20 @@ test('per-request media constraints survive reuse of the same ranking',async t=>
   for(const id of ['b','a','b'])assert.equal(pickMedia(list,'inpaint',{needs:m=>m.id===id}).id,id);
 });
 test('benchmarks are disabled by default, serialized and charged against a persistent budget',async t=>{
-  const list=[model('candidate',1),model('external',1,55,{privacy:'anonymized'})],p=await make(t,list);
+  const list=[model('candidate',1,Date.now()),model('external',1,Date.now(),{privacy:'anonymized'})],p=await make(t,list);
   let sent=0;
   const client={json:async (url,body,opts)=>{
+    if (url==='/api_keys/rate_limits') return {data:{balances:{DIEM:1}}};
     assert.equal(body.model,'candidate');assert.equal(opts.retries,0);assert.equal(body.messages.length,1);
-    sent++;return {choices:[{message:{content:'99'}}],cost:{usd:.009}};
+    sent++;return {choices:[{message:{content:'99'}}],cost:{diem:.009,usd:0}};
   }};
-  assert.equal(await probe(p,'example',true,client),false);
+  assert.equal(await probe(p,'example',client),false);
   await E.configure(p,{benchmark:true,budget:.01});
-  p.active=1;assert.equal(await probe(p,'example',true,client),false);
+  p.active=1;assert.equal(await probe(p,'example',client),false);
   p.active=0;
-  await Promise.all([probe(p,'example',true,client),probe(p,'example',true,client)]);
+  await Promise.all([probe(p,'example',client),probe(p,'example',client)]);
   assert.equal(sent,1);assert.equal(p.data.probes.candidate.passed,1);
-  p.lastProbe=0;assert.equal(await probe(p,'example',true,client),false);
+  p.data.lastCheck-=E.WEEK;assert.equal(await probe(p,'example',client),false);
   assert.equal(sent,1);
   const disk=await fs.readFile(p.file,'utf8');
   assert.ok(!disk.includes('example'));assert.ok(!disk.includes('messages'));
@@ -119,4 +120,83 @@ test('one catalog request per key on simultaneous cold misses, stale data during
   assert.equal(await getCatalog('A'),x);assert.equal(count,3);
   const refresh=getCatalog('A',{wait:true});release();await refresh;assert.equal(count,3);
   clearTimeout(p.timer);clearTimeout(E.profile(z).timer);
+});
+
+test('weekly checks ignore old inventory, run a batch for new models and survive restart',async t=>{
+  const list=[model('baseline')],p=await make(t,list);
+  assert.equal(p.data.settings.budget,10);
+  await E.configure(p,{budget:100,benchmark:true});
+  assert.equal(p.data.settings.budget,10);
+  let calls=0;
+  const client={json:async (url,body)=>{
+    if(url==='/api_keys/rate_limits')return {data:{balances:{DIEM:2}}};
+    assert.equal(body.model,'fresh');
+    return {choices:[{message:{content:['99','{"city":"Paris"}','ABCD'][calls++]}}],cost:{diem:.003,usd:0}};
+  }};
+  assert.equal(await probe(p,'k',client),false);
+  E.install(p,[...list,model('fresh')]);
+  assert.equal(await probe(p,'k',client),false);
+  assert.equal(calls,0);
+  p.data.lastCheck-=E.WEEK;
+  assert.equal(await probe(p,'k',client),true);
+  assert.equal(calls,3);
+  assert.equal(p.data.probes.fresh.result,'passed');
+  const restored=await E.openProfile(path.basename(p.file,'.json'),dir);
+  E.install(restored,[...p.models,model('another')]);
+  clearTimeout(restored.timer);
+  assert.equal(await probe(restored,'k',client),false);
+  assert.equal(calls,3);
+  assert.ok(E.view(restored).nextCheck>Date.now());
+});
+test('checks skip unavailable DIEM, respect monthly reservations and reset in a new month',async t=>{
+  const p=await make(t,[model('candidate',1,Date.now())]);
+  await E.configure(p,{benchmark:true});
+  let balance,paid=0;
+  const client={json:async url=>{
+    if(url==='/api_keys/rate_limits')return {data:{balances:{DIEM:balance,USD:100}}};
+    paid++;return {cost:{usd:.01,diem:0}};
+  }};
+  for(const amount of [undefined,0,.00001]){
+    balance=amount;p.data.lastCheck=0;
+    assert.equal(await probe(p,'k',client),false);
+  }
+  balance=20;E.ledger(p).spent=9.9999;p.data.lastCheck=0;
+  assert.equal(await probe(p,'k',client),false);assert.equal(paid,0);
+  p.data.ledger.month='2000-01';p.data.lastCheck=0;
+  assert.equal(await probe(p,'k',client),true);
+  assert.equal(paid,1);assert.equal(E.ledger(p).spent,.01);
+  assert.match(p.data.events[0].detail,/settlement unconfirmed/);
+});
+test('only a dedicated scheduler key enables unattended checks and user can pause',async t=>{
+  const p=await make(t,[model('old')]);
+  assert.equal(E.enabled(p),false);
+  assert.equal(schedule('shared','shared',()=>assert.fail()),undefined);
+  p.scheduled=true;
+  assert.equal(E.view(p).settings.benchmark,true);
+  await E.configure(p,{benchmark:false});
+  assert.equal(E.enabled(p),false);
+  await E.configure(p,{benchmark:true});assert.equal(E.enabled(p),true);
+  p.scheduled=false;assert.equal(E.enabled(p),false);
+});
+
+test('unattended timer checks the catalog with the server key, then sleeps until next week',async t=>{
+  const p=await make(t,[model('old')]);
+  p.scheduled=true;
+  let next,delay,requests=0;
+  const later=(fn,ms)=>{ next=fn; delay=ms; return { unref(){} }; };
+  const getCatalog=async(key,options)=>{
+    assert.equal(key,'dedicated'); assert.ok(options.wait);requests++;
+    return p.models;
+  };
+  schedule('dedicated','shared',getCatalog,later);
+  assert.equal(delay,30000);
+  await next();
+  assert.equal(requests,1);
+  assert.ok(delay>E.WEEK-60000 && delay<=E.WEEK);
+  const first=p.data.lastCheck;
+  assert.equal(JSON.parse(await fs.readFile(p.file,'utf8')).lastCheck,first);
+  schedule('dedicated','shared',getCatalog,later);
+  await next();
+  assert.equal(p.data.lastCheck,first);
+  assert.equal(p.data.events.filter(e=>e.action==='Weekly check').length,1);
 });
