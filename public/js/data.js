@@ -6,6 +6,7 @@ const read = (k) => { try { return JSON.parse(localStorage.getItem(k)) || {}; } 
 
 export const settings = Object.assign({
   mode: 'agent', maxSteps: 50, orchestrator: '', budget: 5, approveOver: 0.5, privateOnly: false, safeMode: true, theme: 'auto',
+  swarm: false, whenOut: 'ask', effort: '', quality: '', off: [], instructions: '',
   direct: { type: 'text', models: {}, params: {} }, shares: [],
 }, read(KEY));
 export const saveSettings = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };

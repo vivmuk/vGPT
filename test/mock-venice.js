@@ -52,6 +52,8 @@ function startMock({ delay = 0, png = PNG } = {}) {
         const sys = body.messages[0].content;
         if (typeof sys === 'string' && sys.startsWith('You route requests')) return sse(res, { content: '{"tier":"balanced","title":"Test request"}' });
         if (typeof sys === 'string' && sys.includes('specialist working for an orchestrator')) {
+          if (state.team) return sse(res, await state.team(body));
+          if (sys.includes('You are one of')) return sse(res, body.messages.some(m => m.role === 'tool') ? { content: 'Sub finding' } : { tools: [['share_finding', { finding: 'A useful fact' }], ['web_search', { query: 'sub ' + body.messages[1].content }]] });
           return sse(res, body.messages.some(m => m.role === 'tool') ? { content: 'Sub finding' } : { tools: [['web_search', { query: 'sub ' + body.messages[1].content }]] });
         }
         const next = script.shift() || { content: 'Default reply' };

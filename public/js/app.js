@@ -3,6 +3,7 @@ import { settings, saveSettings, account, setAccount, api, getJson, postJson, db
 import * as M from './models.js';
 import * as R from './run.js';
 import { userTurn, assistantTurn, turnText } from './turns.js';
+import { orbit, HUES } from './stage.js';
 import { fileCard, artifactBody, mediaBody, fileName, kindLabel } from './cards.js';
 
 const REF = 'https://venice.ai/chat?ref=yN8qqI', FREE = 5;
@@ -29,6 +30,7 @@ function openChat(c) {
     approve: (t, id, ok) => R.approve(t, id, ok).catch(e => toast(e.message, 'err')),
     isLast: (t) => c.turns.at(-1) === t, settings: () => openSettings(),
     retry: (t) => { c.turns.pop(); begin(t.mode, t.mode === 'direct' ? { type: t.type, model: M.find(t.modelId) } : {}); },
+    extend,
     compare: (t) => pickModel(t.type, (m) => begin('direct', { type: t.type, model: m })),
   };
   draw(); drawSide(); drawComposer();
@@ -79,7 +81,7 @@ function welcome() {
   const noKey = catalog.ready && !account.key && !catalog.shared;
   const h = el('h1', { text: noKey ? 'Connect Venice' : 'What should we make?' });
   return el('div', { class: 'welcome' }, h,
-    noKey ? keyForm() : el('p', { text: settings.mode === 'agent' ? 'Ask for anything. vGPT plans the work and picks the right Venice model for each part.' : 'Talk to any Venice model directly, with its full set of controls.' }),
+    noKey ? keyForm() : el('p', { text: settings.mode === 'agent' && settings.swarm ? 'Ask something worth several opinions. A team of agents takes different angles at once, compares notes, and gives you one answer.' : settings.mode === 'agent' ? 'Ask for anything. vGPT plans the work and picks the right Venice model for each part.' : 'Talk to any Venice model directly, with its full set of controls.' }),
     catalog.error && el('div', { class: 'error' }, el('p', { text: `The model list didn’t load. ${catalog.error.message}` }), button('Try again', 'retry', boot2)),
     !noKey && settings.mode === 'agent' && el('div', { class: 'starters' }, STARTERS.map(([, h, t]) => el('button', { type: 'button', onclick: () => { $('#input').value = t; grow(); $('#input').focus(); } }, el('b', { text: h }), el('span', { text: t })))));
 }
@@ -191,8 +193,8 @@ async function begin(mode, { type, model } = {}) {
   c.turns.push(t); draw(); drawComposer(); toEnd(); drawSide(); save(c);
   const user = c.turns.findLast(x => x.role === 'user');
   try {
-    const { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode } = settings;
-    const opts = { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode };
+    const { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode, swarm, whenOut, effort, quality, off, instructions } = settings;
+    const opts = { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode, swarm, whenOut, effort, quality, off, instructions };
     if (mode === 'direct' && type === 'text') await R.start(t, c, { files: [], chat: M.chatBody(model, await directHistory(c, model)) });
     else await R.start(t, c, mode === 'direct' ? { settings: opts, direct: { tool: model.type === 'upscale' ? 'process_image' : M.typeInfo(type).tool, args: M.mediaArgs(model, user.text, user.files) } } : { settings: opts, messages: agentHistory(c) });
     await R.follow(t, c, () => refresh(c));
@@ -209,6 +211,17 @@ function settle(c, t) {
   if (c === chat) buzz([10, 60, 10]);
   if (document.hidden && t.status === 'done') { document.title = `Done: ${c.title}`; addEventListener('focus', () => { document.title = 'vGPT'; }, { once: true }); }
 }
+/** More tool calls, whether the run is still going or has just stopped at its limit. */
+async function extend(t) {
+  const c = chat;
+  try {
+    const r = await R.extend(t); buzz();
+    if (!r.reopened) return;
+    while (t.status === 'running') await new Promise(f => setTimeout(f, 50)); // let the old stream close first
+    t.status = 'running'; t.more = 0; if (c === chat) { draw(); drawComposer(); toEnd(); } drawSide();
+    await R.follow(t, c, () => refresh(c)); settle(c, t);
+  } catch (e) { toast(e.message, 'err'); }
+}
 const stopRun = () => { const t = running(); if (t?.runId) R.stop(t).catch(e => toast(e.message, 'err')); };
 
 // ── composer ─────────────────────────────────────────────────────────────────
@@ -220,35 +233,63 @@ function grow() {
   const live = running(), has = i.value.trim() || draft.length, state = recorder ? 'rec' : live && !(live.mode === 'agent' && i.value.trim()) ? 'stop' : has ? 'send' : 'talk', b = $('#go');
   if (b.dataset.state !== state) { b.dataset.state = state; b.innerHTML = icon({ rec: 'stop', stop: 'stop', send: 'up', talk: 'mic' }[state], 24); b.setAttribute('aria-label', { rec: 'Finish dictating', stop: 'Stop', send: live ? 'Send to the running agent' : 'Send', talk: 'Dictate' }[state]); }
 }
+const mini = orbit(); $('#runbar').prepend(mini.node);
 function drawRunbar() {
-  const t = running(), bar = $('#runbar');
+  const t = running(), bar = $('#runbar'), low = t?.low, offer = $('#offer');
+  offer.hidden = !low;
+  if (low && (offer.t !== t || offer.left !== low.left)) {
+    if (offer.t !== t || !offer.childNodes.length) fill(offer, el('p'), button(`Add ${low.add} more`, null, (e) => { e.currentTarget.disabled = true; extend(t).finally(() => { offer.t = null; drawRunbar(); }); }, 'btn primary small'), iconButton('Finish within the limit', 'x', () => { t.low = null; drawRunbar(); }));
+    offer.t = t; offer.left = low.left; offer.firstChild.textContent = low.left > 0 ? `${low.left} tool ${low.left === 1 ? 'call' : 'calls'} left` : 'No tool calls left';
+  } else if (!low) offer.t = null;
   bar.hidden = !t; document.body.classList.toggle('working', !!t);
   $('#tide i').style.transform = `scaleX(${t ? (t.mode === 'agent' ? Math.max(0.05, (t.steps || 0) / (t.max || settings.maxSteps)) : 0.5) : 1})`;
-  if (!t) return;
+  if (!t) return mini.set([]);
+  // One bead for each tool or agent that is out right now, or one for the model itself.
+  const busy = t.blocks.flatMap(b => (b.t !== 'tool' || b.status !== 'running' ? [] : b.subs?.length ? b.subs.map((s, i) => s?.status === 'running' && { id: `${b.id}/${i}`, hue: HUES[i % HUES.length] }).filter(Boolean) : [{ id: b.id, hue: HUES[t.blocks.indexOf(b) % HUES.length] }]));
+  mini.set(busy.length ? busy.slice(0, 8) : [{ id: 'self', hue: 'var(--soft)' }]);
   const agent = t.mode === 'agent', plan = t.blocks.find(b => b.t === 'plan')?.steps, now = plan?.find(s => s.status === 'active');
-  fill(bar, el('b', { text: t.offline ? 'Reconnecting. The run is still going.' : (t.draft && /artifact/.test(t.draft.name) ? `Writing ${t.draft.title || 'the page'}, ${t.draft.lines} lines` : '') || now?.title || (agent ? 'Working on it' : `${t.model} is working`) }),
+  fill($('#runtext'), el('b', { text: t.offline ? 'Reconnecting. The run is still going.' : (t.draft && /artifact/.test(t.draft.name) ? `Writing ${t.draft.title || 'the page'}, ${t.draft.lines} lines` : '') || now?.title || (agent ? 'Working on it' : `${t.model} is working`) }),
     t.queued?.length ? el('span', { text: `Next: ${t.queued.at(-1)}` }) : agent && el('span', { class: 'num', text: `${t.steps || 0} of ${t.max || settings.maxSteps}${t.cost ? `, ${usd(t.cost)}` : ''}` }));
 }
 function drawComposer() {
   const agent = settings.mode === 'agent', live = running(), type = settings.direct.type, m = M.current(type), set = !agent && m ? M.active(m).length : 0;
   fill($('#opts'),
-    el('button', { type: 'button', class: 'pick', 'aria-haspopup': 'dialog', onclick: openMode }, el('b', { text: agent ? 'Agent' : M.modelName(m) }), el('span', { text: agent ? `${settings.maxSteps} calls` : M.typeInfo(type).label })),
+    el('button', { type: 'button', class: 'pick', 'aria-haspopup': 'dialog', onclick: () => openMode() }, el('b', { text: agent ? (settings.swarm ? 'Swarm' : 'Agent') : M.modelName(m) }), el('span', { text: agent ? `${settings.maxSteps} calls` : M.typeInfo(type).label })),
     !agent && m && el('button', { type: 'button', class: 'pick tune', onclick: () => tune(m), 'aria-label': `Model settings${set ? `, ${set} changed` : ''}` }, el('span', { class: 'ic', html: icon('gear', 18) }), set > 0 && el('b', { text: set })));
   $('#input').placeholder = live ? (live.mode === 'agent' ? 'Add a detail or change course' : 'Working') : agent ? 'Ask for anything' : { text: 'Message', image: 'Describe an image', inpaint: 'Attach an image, describe the change', video: 'Describe the scene and motion', music: 'Describe the genre and mood', tts: 'Text to speak aloud', asr: 'Attach audio or video' }[type];
   $('#drafts').replaceChildren(...draft.map((d, i) => el('div', { class: `draft ${d.kind}` }, d.kind === 'image' ? el('img', { src: d.url, alt: '' }) : el('span', { class: 'ic', html: icon(d.kind, 17) }), el('span', { text: d.name }), iconButton(`Remove ${d.name}`, 'x', () => { draft.splice(i, 1); drawComposer(); }))));
   drawRunbar(); grow();
 }
-function openMode() {
+const MODES = [['Agent', 'agent', false], ['Swarm', 'agent', true], ['Direct', 'direct', false]];
+const HINTS = { Agent: 'Plans the work and picks every model for you. Choose the most tool calls it can make per request.',
+  Swarm: 'Up to 8 agents work at the same time on different models, pass findings to each other, and one lead compares the results. It goes further than Agent and costs more. Choose the calls they share.',
+  Direct: 'You choose one Venice model and control all of its settings.' };
+function openMode(options) {
   const body = el('div', {}), d = dialog('How should vGPT work?', body, { wide: settings.mode === 'direct' });
-  const set = (mode) => { settings.mode = mode; saveSettings(); drawComposer(); if (!chat.turns.length) draw(); };
+  let open = options === true;
   const show = () => {
-    const agent = settings.mode === 'agent', tab = (l, m) => el('button', { type: 'button', 'aria-pressed': String(settings.mode === m), 'data-m': m, onclick: () => { set(m); show(); }, text: l });
-    fill(body, el('div', { class: 'seg big', role: 'group', 'aria-label': 'Chat mode' }, tab('Agent', 'agent'), tab('Direct', 'direct')),
-      el('p', { class: 'hint', text: agent ? 'Plans the work and picks every model for you. Choose the most tool calls it can make per request.' : 'You choose one Venice model and control all of its settings.' }),
-      agent ? el('div', { class: 'depths' }, [[20, 'Quick', 'Answers, single images, short lookups'], [50, 'Standard', 'Research, pages, multi-part projects'], [100, 'Deep', 'Long projects with many moving parts']].map(([n, l, h]) => el('button', { type: 'button', 'aria-pressed': String(settings.maxSteps === n), onclick: () => { settings.maxSteps = n; saveSettings(); drawComposer(); buzz(); d.close(); } }, el('span', { class: 'n', text: n }), el('span', {}, el('b', { text: l }), el('small', { text: h }))))) 
-        : modelList(settings.direct.type, (x, ty) => { settings.direct.type = ty; settings.direct.models[ty] = x.id; saveSettings(); drawComposer(); d.close(); }, true));
+    const on = ([, m, s]) => settings.mode === m && (m === 'direct' || settings.swarm === s), cur = MODES.find(on)[0];
+    fill(body, el('div', { class: 'seg big', role: 'group', 'aria-label': 'Chat mode' }, MODES.map(x => el('button', { type: 'button', 'aria-pressed': String(on(x)), 'data-m': x[0].toLowerCase(), text: x[0], onclick: () => { settings.mode = x[1]; if (x[1] === 'agent') settings.swarm = x[2]; saveSettings(); drawComposer(); if (!chat.turns.length) draw(); show(); } }))),
+      el('p', { class: 'hint', text: HINTS[cur] }),
+      settings.mode === 'direct' ? modelList(settings.direct.type, (x, ty) => { settings.direct.type = ty; settings.direct.models[ty] = x.id; saveSettings(); drawComposer(); d.close(); }, true)
+        : [el('div', { class: 'depths' }, [[20, 'Quick', 'Answers, single images, short lookups'], [50, 'Standard', 'Research, pages, multi-part projects'], [100, 'Deep', 'Long projects with many moving parts']].map(([n, l, h]) => el('button', { type: 'button', 'aria-pressed': String(settings.maxSteps === n), onclick: () => { settings.maxSteps = n; saveSettings(); drawComposer(); buzz(); d.close(); } }, el('span', { class: 'n', text: n }), el('span', {}, el('b', { text: l }), el('small', { text: h }))))),
+          el('details', { class: 'options', open, ontoggle: e => { open = e.target.open; } }, el('summary', {}, 'More options', el('span', { class: 'ic', html: icon('down', 16) })), agentOptions())]);
   };
   show();
+  if (open) $('.options', body).scrollIntoView();
+}
+function agentOptions() {
+  const uses = (label, group, hint) => el('label', { class: 'field check' }, el('input', { type: 'checkbox', checked: !settings.off.includes(group), onchange: e => { settings.off = settings.off.filter(g => g !== group).concat(e.target.checked ? [] : [group]); saveSettings(); } }), el('span', {}, label, el('small', { text: hint })));
+  return el('div', { class: 'fields' },
+    pick('When tool calls run low', 'whenOut', [['ask', 'Ask me'], ['auto', 'Add more automatically']], 'Automatic stops at 500 calls or your spending limit.'),
+    pick('Thinking', 'effort', [['', 'Automatic'], ['light', 'Light, faster'], ['deep', 'Deep, slower']], 'On models that let you choose.'),
+    pick('Lead model', 'orchestrator', [['', 'Automatic (recommended)'], ...M.byType('text').filter(m => M.caps(m).supportsFunctionCalling).map(m => [m.id, M.modelName(m)])], 'Plans the work and calls the tools.'),
+    pick('Media quality', 'quality', [['', 'Automatic'], ['draft', 'Draft, cheapest'], ['standard', 'Standard'], ['best', 'Best, costs most']]),
+    pick('Spending limit per request', 'budget', [1, 2, 5, 10, 25, 50].map(n => [n, `$${n}`]), 'Tools stop when a run reaches this.', Number),
+    pick('Ask before an item costs over', 'approveOver', [[0, 'Always ask'], [0.1, '$0.10'], [0.5, '$0.50'], [1, '$1'], [3, '$3'], [1000, 'Never ask']], null, Number),
+    uses('Web access', 'web', 'Search the web and X, and read pages.'), uses('Make media', 'media', 'Images, video, music and speech.'),
+    check('Private models only', 'privateOnly', 'Skips models hosted by outside providers. Music and some video have no private option.'),
+    el('div', { class: 'field long' }, el('label', { for: 's_instructions', text: 'Standing instructions' }), el('textarea', { id: 's_instructions', rows: 3, maxlength: 4000, placeholder: 'Such as: keep answers short, use metric units', value: settings.instructions, oninput: e => { settings.instructions = e.target.value; saveSettings(); } }), el('small', { text: 'Added to every Agent and Swarm request.' })));
 }
 
 const SAFE = /^image\/(png|jpeg|webp)$/;
@@ -375,25 +416,21 @@ function tune(m) {
   const show = () => body.replaceChildren(el('div', { class: 'fields' }, M.fields(m).map(f => field(f, M.params(m.type), drawComposer))), el('div', { class: 'row end' }, button('Reset', null, () => { settings.direct.params[m.type] = {}; saveSettings(); show(); drawComposer(); }), button('Done', null, () => d.close(), 'btn primary')));
   show();
 }
+const pick = (label, k, opts, hint, cast = String) => el('div', { class: 'field' }, el('label', { for: `s_${k}`, text: label }), el('select', { id: `s_${k}`, onchange: e => { settings[k] = cast(e.target.value); saveSettings(); theme(); drawComposer(); } }, opts.map(([v, l]) => el('option', { value: v, text: l, selected: String(settings[k]) === String(v) }))), hint && el('small', { text: hint }));
+const check = (label, k, hint) => el('label', { class: 'field check' }, el('input', { type: 'checkbox', checked: settings[k], onchange: e => { settings[k] = e.target.checked; saveSettings(); } }), el('span', {}, label, el('small', { text: hint })));
 function openSettings() {
   side(false);
   if ($('dialog[data-settings]')) return;
   const body = el('div', { class: 'settings' }), d = dialog('Settings', body); d.dataset.settings = '1';
-  const pick = (label, k, opts, hint, cast = String) => el('div', { class: 'field' }, el('label', { for: `s_${k}`, text: label }), el('select', { id: `s_${k}`, onchange: e => { settings[k] = cast(e.target.value); saveSettings(); theme(); drawComposer(); } }, opts.map(([v, l]) => el('option', { value: v, text: l, selected: String(settings[k]) === String(v) }))), hint && el('small', { text: hint }));
-  const check = (label, k, hint) => el('label', { class: 'field check' }, el('input', { type: 'checkbox', checked: settings[k], onchange: e => { settings[k] = e.target.checked; saveSettings(); } }), el('span', {}, label, el('small', { text: hint })));
   const show = () => {
     const bal = el('span', { class: 'hint', text: '' });
     body.replaceChildren(
       el('section', {}, el('h3', { text: 'Venice key' }), account.key
         ? el('div', { class: 'row' }, el('span', { text: `Using your key ending in ${account.key.slice(-4)}` }), bal, el('span', { class: 'grow' }), button('Remove', null, async () => { setAccount({ key: '' }); catalog.models = []; await boot2(); show(); }, 'btn small'))
         : [catalog.shared && el('p', { class: 'hint', text: 'You’re on the free trial, with shorter runs and a small daily limit. Add your own key to lift it.' }), keyForm(show)]),
-      el('section', {}, el('h3', { text: 'Agent' }), el('div', { class: 'fields' },
-        pick('Orchestrator', 'orchestrator', [['', 'Automatic (recommended)'], ...M.byType('text').filter(m => M.caps(m).supportsFunctionCalling).map(m => [m.id, M.modelName(m)])], 'The model that plans the work and calls the tools.'),
-        pick('Spending limit per request', 'budget', [1, 2, 5, 10, 25, 50].map(n => [n, `$${n}`]), 'Tools stop when a run reaches this.', Number),
-        pick('Ask before an item costs over', 'approveOver', [[0, 'Always ask'], [0.1, '$0.10'], [0.5, '$0.50'], [1, '$1'], [3, '$3'], [1000, 'Never ask']], null, Number)),
-      check('Private models only', 'privateOnly', 'Skips models hosted by outside providers. Music and some video have no private option.'), check('Blur adult images', 'safeMode', 'Venice’s safe mode.')),
+      el('section', {}, el('h3', { text: 'Agent' }), el('p', { class: 'hint', text: 'Spending, models, tools and standing instructions.' }), el('div', { class: 'row' }, button('Agent options', 'gear', () => { d.close(); if (settings.mode !== 'agent') { settings.mode = 'agent'; saveSettings(); drawComposer(); } openMode(true); }))),
       el('section', {}, el('h3', { text: 'Shared links' }), settings.shares.length ? el('ul', { class: 'links' }, settings.shares.map(s => el('li', {}, el('a', { href: `/s/${s.id}`, target: '_blank', rel: 'noopener', text: s.title }), button('Remove', null, async () => { try { await api(`/api/shares/${s.id}`, { method: 'DELETE', headers: { 'x-share-token': s.token } }); } catch (e) { if (e.status !== 404) return toast(e.message, 'err'); } settings.shares = settings.shares.filter(x => x !== s); saveSettings(); show(); toast('Link removed'); }, 'btn small')))) : el('p', { class: 'hint', text: 'Links you create will be listed here.' })),
-      el('section', {}, el('h3', { text: 'App' }), el('div', { class: 'fields' }, pick('Appearance', 'theme', [['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']])),
+      el('section', {}, el('h3', { text: 'App' }), el('div', { class: 'fields' }, pick('Appearance', 'theme', [['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']]), check('Blur adult images', 'safeMode', 'Venice’s safe mode.')),
         el('div', { class: 'row' }, el('a', { class: 'btn', href: '/studio/', text: 'Open classic studio' }), button('Delete all chats', null, async () => { if (!await confirmBox('Delete all chats?', 'Every chat and file will be removed from this browser. This can’t be undone.', 'Delete all')) return; for (const c of chats.values()) for (const t of c.turns) if (t.runId) R.forget(t).catch(() => {}); saving.forEach(t => clearTimeout(t)); chats.clear(); await db.clear('chats'); await db.clear('blobs'); d.close(); newChat(); }))));
     if (account.key) getJson('/api/billing/balance').then(b => { const x = b.balances || {}; bal.textContent = [x.usd != null && `$${(+x.usd).toFixed(2)}`, x.diem != null && `${(+x.diem).toFixed(1)} DIEM`].filter(Boolean).join(' · '); }).catch(() => {});
   };
