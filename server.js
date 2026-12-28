@@ -219,7 +219,13 @@ app.get('/api/models', async (req, res) => {
   const key = requireKey(req, res);
   if (!key) return;
   const type = typeof req.query.type === 'string' ? req.query.type : 'all';
-  const cacheKey = `${type}:${key.slice(-6)}`;
+  if (type === 'all') {
+    try {
+      const data = await require('./lib/venice').getCatalog(key, { wait: true });
+      return res.set('Cache-Control','private, no-store').json({ data, at: require('./lib/evolution').profile(data)?.at });
+    } catch (e) { return res.status(e.status || 502).json({ error: e.message }); }
+  }
+  const cacheKey = type + ':' + crypto.createHash('sha256').update(key).digest('hex');
   const cached = modelCache.get(cacheKey);
   if (cached && Date.now() - cached.at < MODEL_TTL) {
     return res.type('application/json').send(cached.body);

@@ -429,6 +429,12 @@ function openSettings() {
         ? el('div', { class: 'row' }, el('span', { text: `Using your key ending in ${account.key.slice(-4)}` }), bal, el('span', { class: 'grow' }), button('Remove', null, async () => { setAccount({ key: '' }); catalog.models = []; await boot2(); show(); }, 'btn small'))
         : [catalog.shared && el('p', { class: 'hint', text: 'You’re on the free trial, with shorter runs and a small daily limit. Add your own key to lift it.' }), keyForm(show)]),
       el('section', {}, el('h3', { text: 'Agent' }), el('p', { class: 'hint', text: 'Spending, models, tools and standing instructions.' }), el('div', { class: 'row' }, button('Agent options', 'gear', () => { d.close(); if (settings.mode !== 'agent') { settings.mode = 'agent'; saveSettings(); drawComposer(); } openMode(true); }))),
+      el('section', {}, el('h3', { text: 'Model routing' }),
+        el('p', { class: 'hint', text: 'Compare model performance, review changes and set routing priorities.' }),
+        el('div', { class: 'row' }, button('Model dashboard', 'bolt', async () => {
+          try { const { openRouting } = await import('./routing.js'); d.close(); openRouting(() => { if (chat) drawComposer(); }); }
+          catch (err) { toast(err.message, 'err'); }
+        }))),
       el('section', {}, el('h3', { text: 'Shared links' }), settings.shares.length ? el('ul', { class: 'links' }, settings.shares.map(s => el('li', {}, el('a', { href: `/s/${s.id}`, target: '_blank', rel: 'noopener', text: s.title }), button('Remove', null, async () => { try { await api(`/api/shares/${s.id}`, { method: 'DELETE', headers: { 'x-share-token': s.token } }); } catch (e) { if (e.status !== 404) return toast(e.message, 'err'); } settings.shares = settings.shares.filter(x => x !== s); saveSettings(); show(); toast('Link removed'); }, 'btn small')))) : el('p', { class: 'hint', text: 'Links you create will be listed here.' })),
       el('section', {}, el('h3', { text: 'Media & likeness' }), el('div', { class: 'fields' },
         check('Blur images flagged as adult', 'safeMode', 'Venice image safe mode affects blurring, not model content permissions or legal compliance.'),
@@ -458,6 +464,22 @@ async function openLibrary() {
 // ── start ────────────────────────────────────────────────────────────────────
 const theme = () => { document.documentElement.dataset.theme = settings.theme === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : settings.theme; };
 async function boot2() { await loadCatalog(); draw(); drawComposer(); }
+// Refresh only in a visible, idle tab. Never block send or attach any chat text.
+let syncing = false;
+async function idleSync() {
+  if (syncing || document.hidden || !catalog.ready || (!account.key && !catalog.shared) ||
+      [...chats.values()].some(c => running(c))) return;
+  syncing = true;
+  const key = account.key;
+  try {
+    const result = await postJson('/api/routing', { action:'sync', at:catalog.at, privateOnly:settings.privateOnly });
+    if (key === account.key && result.data?.length) {
+      catalog.at = result.at; catalog.models = result.data; catalog.error = null; drawComposer();
+    }
+  } catch { /* Keep the last good catalog while offline. */ }
+  finally { syncing = false; }
+}
+setInterval(idleSync, 5 * 60_000);
 
 theme(); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
 document.querySelectorAll('[data-ic]').forEach(n => { n.innerHTML = icon(n.dataset.ic, +n.dataset.s || 18) + n.innerHTML; });

@@ -11,7 +11,7 @@ export function apply(turn, ev, chat) {
   if (ev.type !== 'draft') turn.draft = null;
   const B = turn.blocks, tool = (id) => B.findLast(b => b.t === 'tool' && b.id === id);
   switch (ev.type) {
-    case 'route': turn.model = ev.modelName; turn.tier = ev.tier; if (ev.title && !chat.named) { chat.title = ev.title; chat.named = true; } if (ev.router) turn.router = { model: ev.router, usd: ev.routerUsd }; break;
+    case 'route': turn.routing = { why: ev.why, source: ev.source, id: ev.model }; turn.model = ev.modelName; turn.tier = ev.tier; if (ev.title && !chat.named) { chat.title = ev.title; chat.named = true; } if (ev.router) turn.router = { model: ev.router, usd: ev.routerUsd }; break;
     case 'text': case 'reason': {
       let b = last(B); if (b?.t !== ev.type) { b = { t: ev.type, text: '' }; B.push(b); }
       b.text += ev.d; touch(b); break;
@@ -38,7 +38,7 @@ export function apply(turn, ev, chat) {
     case 'sub_log': { const b = tool(ev.id), s = b?.subs?.[ev.i]; if (s) { const { type, id, i, n, ...e } = ev; s.log.push(e); touch(b); } break; }
     case 'tool_end': {
       const b = tool(ev.id); if (!b) break;
-      Object.assign(b, { status: ev.ok ? 'done' : 'failed', ms: ev.ms, error: ev.error, sources: ev.sources, model: ev.model, text: ev.text, out: ev.out, cost: ev.cost, files: ev.files?.map(f => f.handle), recs: ev.files });
+      Object.assign(b, { status: ev.ok ? 'done' : 'failed', ms: ev.ms, error: ev.error, sources: ev.sources, model: ev.model, modelId: ev.modelId, why: ev.why, text: ev.text, out: ev.out, cost: ev.cost, files: ev.files?.map(f => f.handle), recs: ev.files });
       for (const f of ev.files || []) { chat.files[f.handle] = f; keepFile(f, chat.id).catch(e => console.warn('keep file', e)); }
       touch(b); break;
     }

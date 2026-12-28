@@ -78,6 +78,7 @@ npm test           # runs against a mock Venice API, no key needed
 | Variable | Purpose |
 |---|---|
 | `VENICE_API_KEY` | Optional shared key, so visitors can try vGPT without their own |
+| `VENICE_BENCHMARK_KEY` | Optional personal inference key for unattended weekly checks. Must differ from the shared key. Setting it authorizes up to 10 DIEM per UTC month for this profile. |
 | `DATA_DIR` | Where files, run logs and shared links are kept. Defaults to the Railway volume if there is one, else `./.data` |
 | `STORE_MAX_MB` | Disk limit for stored files (2048) |
 | `SHARED_MAX_STEPS`, `SHARED_MAX_USD`, `SHARED_RUNS_PER_DAY` | Agent limits for visitors on the shared key (20, 0.5, 5) |
@@ -108,9 +109,54 @@ public/
 test/                Agent tests and the mock Venice API
 ```
 
-**Routing** has two levels. Obvious requests are sorted by rules at no cost; the rest go to a
-small, fast model that returns a tier (fast, balanced or max). Models are then matched
-against the live Venice catalogue, so new releases are picked up and retired ones skipped.
+### Adaptive model routing
+
+Open **Settings → Model dashboard** to compare results, rate models, choose routing
+priorities and inspect the latest 100 changes. Speed is the default. It classifies
+requests locally. Balanced, Quality and Lower cost can ask a small model to help.
+The router checks task compatibility and privacy before ranking candidates. Quality
+scores use catalog traits and any available synthetic checks. Measured latency
+starts influencing a model's ranking after three successful calls.
+
+Venice supplies the catalog. A visible idle tab checks for changes every five minutes.
+Concurrent requests share refreshes and use the previous catalog for up to 30 minutes.
+The first load and expired catalogs wait for Venice. New compatible models enter
+automatic selection by default. Turn off auto-adoption to hold new IDs for manual
+selection. Beta routing requires opt-in. A new API workflow or input format can
+still require a code change.
+
+Personal keys have separate profiles under `DATA_DIR/routing` (or the app's default
+data directory). Profiles contain model metadata, settings, aggregate results, ratings,
+change history and a benchmark ledger. They omit prompts, outputs and API keys.
+Disabling learning pauses collection and ignores prior call statistics and ratings.
+Shared access has no personal learning or paid checks.
+
+**Weekly Venice checks** have a 10 DIEM monthly maximum per key. Set
+`VENICE_BENCHMARK_KEY` to the personal inference key whose routing profile should
+learn from the results. Use a secret environment variable, one server instance and
+a persistent data volume. The server checks 30 seconds after startup, then waits
+seven days between batches. An overdue run waits for the profile to be idle.
+Restarting the server preserves the schedule and ledger on the volume. Use the
+same key in the dashboard to see results, lower the budget or pause checks.
+
+Other personal profiles can opt in under **Settings → Model dashboard → Routing**.
+These checks run on the first visible idle heartbeat when due. Shared keys cannot
+opt in. The five-minute catalog refresh stays separate from paid benchmarking.
+
+The initial batch considers releases from the past week. Later batches consider
+new or changed models and unfinished checks. Only eligible private, tool-capable
+text models with published prices receive up to three synthetic prompts. Media
+performance comes from actual jobs. The app checks the DIEM balance before each
+request, reserves estimated costs, then reconciles Venice's reported cost. It
+stops if DIEM settlement is unconfirmed. A concurrent balance change or unexpected
+charge can exceed estimates or trigger provider fallback. Use provider key limits
+for strict spending controls. The app ledger resets monthly at midnight UTC.
+
+Run `node --test test/*.test.js` for regressions. To compare warm routing against
+the previous implementation, export `lib/router.js` from commit `e5138cc` as
+`baseline-router.cjs` and run `node scripts/bench-routing.js baseline-router.cjs`.
+This synthetic test measures setup and four cached selections over 480 models.
+It excludes network and generation time.
 
 **Long runs** append every event to a log. The browser replays from the last event it saw
 after a reload or dropped connection. When the context fills up, older steps are summarised.

@@ -89,7 +89,11 @@ export function openReport(t, chat) {
   const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'What to download' });
   const pick = () => fill(seg, [['This answer', false], ['Whole chat', true]].map(([l, w]) => el('button', { type: 'button', 'aria-pressed': String(whole === w), onclick: () => { whole = w; pick(); }, text: l }))); pick();
   const get = (k) => () => saveTrace(chat, whole ? all : [t], k);
+  const routes = [t.routing, ...t.blocks.filter(b => b.t === 'tool' && b.why).map(b => ({ id:b.modelId, why:b.why }))].filter(r => r?.why);
   dialog('Run report', el('div', { class: 'report' },
+    routes.length > 0 && el('section', {}, el('h3', { text: 'Why these models' }),
+      el('ul', { class: 'used' }, routes.map(r => el('li', {}, el('b', { text: r.id }),
+        el('small', { text: [r.source === 'local' && 'Local routing', r.why].filter(Boolean).join(' · ') }))))),
     el('dl', { class: 'usage' }, facts(t, r).flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })])),
     r.models.length > 0 && el('section', {}, el('h3', { text: r.models.length === 1 ? 'Model used' : `${r.models.length} models used` }),
       el('ul', { class: 'used' }, r.models.map(m => el('li', {}, el('b', { text: m.model }), el('span', { class: 'mp', text: m.usd ? usd(m.usd) : '' }), el('small', { text: line(m) }))))),
