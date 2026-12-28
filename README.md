@@ -49,6 +49,22 @@ same message with a different model so you can compare time to first token, spee
 Artifacts run in a sandbox that can't reach your key or chats. Any artifact, file or whole
 chat can be shared as a link and removed again from Settings.
 
+## Media & likeness
+
+In **Settings → Media & likeness**, confirm that you have the necessary rights and permissions for reference images or likenesses, then accurately declare whether those references contain a person. This is a user attestation, not identity, age, consent, or legal verification. Provider-side restrictions still apply, including the public Seedance restriction on person-bearing inputs.
+
+The separate **Blur images flagged as adult** preference is passed to Venice's image safe-mode control. It controls blurring, not a model's content policy; video has no equivalent safe-mode parameter. vGPT uses live model metadata, selects compatible image/video workflows, and reports provider rejections instead of retrying policy-blocked requests through other models.
+
+Image-to-video, first/last-frame transitions, and compatible image-reference-to-video jobs send different request fields. Some specialized video workflows still require Classic Studio. The model catalog and API documentation are linked in Settings.
+
+### Focused media regression tests
+
+```bash
+node --test test/media-routing.test.js
+```
+
+These use mocked Venice responses and do not create paid media jobs or establish compliance for a specific real-world request.
+
 ## Run
 
 Needs Node 22.
