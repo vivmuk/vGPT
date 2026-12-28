@@ -5,7 +5,7 @@ const LEGACY = 'vgpt.state.v1', KEY = 'vgpt.settings.v2';
 const read = (k) => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch { return {}; } };
 
 export const settings = Object.assign({
-  mode: 'agent', maxSteps: 50, orchestrator: '', budget: 5, approveOver: 0.5, privateOnly: false, safeMode: true, theme: 'auto',
+  mode: 'agent', maxSteps: 50, orchestrator: '', budget: 5, approveOver: 0.5, privateOnly: false, safeMode: true, referenceRights: false, referenceSubject: 'unknown', theme: 'auto',
   swarm: false, whenOut: 'ask', effort: '', quality: '', off: [], instructions: '',
   direct: { type: 'text', models: {}, params: {} }, shares: [],
 }, read(KEY));

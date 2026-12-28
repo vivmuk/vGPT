@@ -15,6 +15,8 @@ export const caps = (m) => spec(m).capabilities || {};
 export const modelName = (m) => spec(m).name || m?.id || 'No model';
 export const byType = (t) => catalog.models.filter(m => m.type === t && !spec(m).offline);
 export const find = (id) => catalog.models.find(m => m.id === id);
+export const videoKind = (m) => { const id = m?.id || '', c = spec(m).constraints || {}; return /reference-to-video|r2v/.test(id) || c.model_type === 'reference-to-video' ? 'reference' : /transition|first-last/.test(id) || c.model_type === 'transition' ? 'transition' : /multi-angle|motion-control|upscale|video-to-video|lipsync|avatar/.test(id) || c.model_type === 'video' ? 'special' : /image-to-video|i2v/.test(id) || c.model_type === 'image-to-video' ? 'image-to-video' : c.model_type || 'text-to-video'; };
+export const referenceSupported = (m) => /^grok-imagine.*reference-to-video|^seedance-2-(0|5).*reference-to-video.*-basic$|^kling-o3.*reference-to-video/.test(m?.id || '');
 
 export function current(type = settings.direct.type) {
   const saved = find(settings.direct.models[type]);
@@ -41,7 +43,7 @@ export function badges(m) {
   if (s.availableContextTokens) out.push(`${s.availableContextTokens >= 1e6 ? `${+(s.availableContextTokens / 1e6).toFixed(1)}M` : `${Math.round(s.availableContextTokens / 1000)}K`} context`);
   if (c.supportsVision) out.push('vision'); if (c.supportsVideoInput) out.push('video input'); if (c.supportsAudioInput) out.push('audio input');
   if (c.supportsReasoning) out.push('reasoning'); if (c.supportsFunctionCalling) out.push('tools'); if (c.supportsXSearch) out.push('X search');
-  if (s.uncensored) out.push('uncensored'); if (k.model_type) out.push(k.model_type.replace(/-/g, ' '));
+  if (s.uncensored) out.push('uncensored (provider label)'); if (m.type === 'video') out.push(videoKind(m).replace(/-/g, ' ')); else if (k.model_type) out.push(k.model_type.replace(/-/g, ' '));
   if (s.supports_lyrics) out.push('lyrics'); if (s.voices?.length) out.push(`${s.voices.length} voices`);
   if (s.deprecation) out.push('retiring');
   return out;
@@ -90,7 +92,7 @@ export function fields(m) {
     ],
     video: () => [
       sel('duration', 'Length', (c.durations || []).filter(d => /^\d/.test(d))), sel('aspect_ratio', 'Aspect ratio', c.aspect_ratios), sel('resolution', 'Resolution', c.resolutions),
-      c.audio_configurable && sel('audio', 'Sound', ['off'], 'param', { empty: 'on', map: () => false }), text('negative_prompt', 'Leave out', 'param', { hint: 'Only some models use this' }),
+      c.audio_configurable && sel('audio', 'Sound', ['off'], 'param', { empty: 'on', map: () => false }), c.supportsHdr && bool('hdr', 'HDR (supported resolutions only)'), /^seedance-2-(0|5)/.test(m.id) && sel('bitrate_mode', 'Bitrate', ['standard', 'high']), text('negative_prompt', 'Leave out', 'param', { hint: 'Only some models use this' }),
     ],
     music: () => [
       s.supports_lyrics && text('lyrics', 'Lyrics', 'arg', { long: true, hint: s.lyrics_required ? 'Required by this model' : '' }), s.supports_force_instrumental && bool('instrumental', 'Instrumental only', 'arg'),
@@ -126,7 +128,7 @@ export function mediaArgs(m, prompt, handles) {
   for (const [f, v] of active(m)) (f.to === 'arg' ? args : args.params)[f.k] = v;
   const img = handles.filter(h => h.startsWith('img_'));
   if (m.type === 'inpaint') args.images = img;
-  if (m.type === 'video') { if (img[0]) args.image = img[0]; if (img[1]) args.end_image = img[1]; }
+  if (m.type === 'video') { if (videoKind(m) === 'reference') args.reference_images = img; else { if (img[0]) args.image = img[0]; if (img[1]) args.end_image = img[1]; } }
   if (m.type === 'asr') args.file = handles.find(h => /^(aud|vid)_/.test(h));
   if (m.type === 'tts') args.text = prompt; else args.prompt = prompt;
   if (m.type === 'music' && /sound-effects|text-to-audio/.test(m.id)) args.kind = 'sound_effect';
