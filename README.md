@@ -165,6 +165,12 @@ after a reload or dropped connection. When the context fills up, older steps are
 The loop's design borrows ideas from
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
+Queued video jobs are checkpointed with their queue id and model. If the server restarts
+while a clip is rendering, the run resumes polling that same job (progress stays visible,
+the model id is shown while it works) instead of queueing and paying for a second one.
+Leaving the page does not interrupt the server run; the browser reattaches and receives
+the finished file when it returns.
+
 Chats and files live in the browser (IndexedDB). The server keeps working copies of files and
 run logs for 7 days, plus anything you share. Deleting a chat deletes its run logs too.
 

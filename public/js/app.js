@@ -250,6 +250,12 @@ function grow() {
   if (b.dataset.state !== state) { b.dataset.state = state; b.innerHTML = icon({ rec: 'stop', stop: 'stop', send: 'up', talk: 'mic' }[state], 24); b.setAttribute('aria-label', { rec: 'Finish dictating', stop: 'Stop', send: live ? 'Send to the running agent' : 'Send', talk: 'Dictate' }[state]); }
 }
 const mini = orbit(); $('#runbar').prepend(mini.node);
+const BUSY = {
+  generate_video: 'Rendering video', generate_image: 'Creating image', edit_image: 'Editing image', process_image: 'Processing image',
+  generate_music: 'Composing music', text_to_speech: 'Recording narration', transcribe_audio: 'Transcribing',
+  web_search: 'Searching the web', read_url: 'Reading a page', x_search: 'Searching X', delegate: 'Specialists working',
+  analyze_media: 'Looking closely', create_artifact: 'Building', edit_artifact: 'Revising',
+};
 function drawRunbar() {
   const t = running(), bar = $('#runbar'), low = t?.low, offer = $('#offer');
   offer.hidden = !low;
@@ -258,13 +264,22 @@ function drawRunbar() {
     offer.t = t; offer.left = low.left; offer.firstChild.textContent = low.left > 0 ? `${low.left} tool ${low.left === 1 ? 'call' : 'calls'} left` : 'No tool calls left';
   } else if (!low) offer.t = null;
   bar.hidden = !t; document.body.classList.toggle('working', !!t);
-  $('#tide i').style.transform = `scaleX(${t ? (t.mode === 'agent' ? Math.max(0.05, (t.steps || 0) / (t.max || settings.maxSteps)) : 0.5) : 1})`;
-  if (!t) return mini.set([]);
+  if (!t) { $('#tide').classList.remove('indet'); $('#tide i').style.transform = 'scaleX(1)'; return mini.set([]); }
   // One bead for each tool or agent that is out right now, or one for the model itself.
   const busy = t.blocks.flatMap(b => (b.t !== 'tool' || b.status !== 'running' ? [] : b.subs?.length ? b.subs.map((s, i) => s?.status === 'running' && { id: `${b.id}/${i}`, hue: HUES[i % HUES.length] }).filter(Boolean) : [{ id: b.id, hue: HUES[t.blocks.indexOf(b) % HUES.length] }]));
   mini.set(busy.length ? busy.slice(0, 8) : [{ id: 'self', hue: 'var(--soft)' }]);
   const agent = t.mode === 'agent', plan = t.blocks.find(b => b.t === 'plan')?.steps, now = plan?.find(s => s.status === 'active');
-  fill($('#runtext'), el('b', { text: t.offline ? 'Reconnecting. The run is still going.' : (t.draft && /artifact/.test(t.draft.name) ? `Writing ${t.draft.title || 'the page'}, ${t.draft.lines} lines` : '') || now?.title || (agent ? 'Working on it' : `${t.model} is working`) }),
+  const active = t.blocks.findLast(b => b.t === 'tool' && b.status === 'running');
+  // A running media job drives the footer line, including an indeterminate sweep before Venice gives a percentage.
+  const media = active && ['generate_video', 'generate_image', 'edit_image', 'process_image', 'generate_music', 'text_to_speech'].includes(active.name) ? active : null;
+  const indet = !!media && media.f == null;
+  const frac = media?.f != null ? media.f : (agent ? Math.max(0.05, (t.steps || 0) / (t.max || settings.maxSteps)) : 0.5);
+  $('#tide').classList.toggle('indet', indet);
+  $('#tide i').style.transform = indet ? '' : `scaleX(${Math.max(0.04, frac)})`;
+  const activeName = active && BUSY[active.name];
+  const activeText = activeName && `${activeName}${active.f != null ? ` · ${Math.round(active.f * 100)}%` : ''}${active.model ? ` · ${active.model}` : ''}`;
+  const label = t.offline ? 'Reconnecting. The run is still going.' : (t.draft && /artifact/.test(t.draft.name) ? `Writing ${t.draft.title || 'the page'}, ${t.draft.lines} lines` : '') || activeText || now?.title || (agent ? 'Working on it' : `${t.model} is working`);
+  fill($('#runtext'), el('b', {}, label, !t.offline && el('span', { class: 'dots', 'aria-hidden': 'true' }, el('i'), el('i'), el('i'))),
     t.queued?.length ? el('span', { text: `Next: ${t.queued.at(-1)}` }) : agent && el('span', { class: 'num', text: `${t.steps || 0} of ${t.max || settings.maxSteps}${t.cost ? `, ${usd(t.cost)}` : ''}` }));
 }
 function drawComposer() {

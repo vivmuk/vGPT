@@ -60,7 +60,11 @@ function row(cls, ctx, key) {
   const put = (n, s) => { if (n.textContent !== s) n.textContent = s; };
   return { node, set(o) {
     node.className = `tool ${cls} ${o.status || ''}`; put(title, o.title); put(detail, o.detail || ''); put(meta, o.meta || ''); put(sub, o.sub || '');
-    if (o.f != null) { if (!bar.isConnected) node.firstChild.after(el('div', { class: 'bar' }, bar)); bar.style.transform = `scaleX(${o.f})`; } else bar.parentElement?.remove();
+    if (o.busy || o.f != null) {
+      if (!bar.isConnected) node.firstChild.after(el('div', { class: 'bar' }, bar));
+      bar.parentElement.classList.toggle('indet', o.f == null);
+      if (o.f != null) bar.style.transform = `scaleX(${Math.max(0.03, o.f)})`; else bar.style.transform = '';
+    } else bar.parentElement?.remove();
     draw = o.body; stale = true; paint();
   } };
 }
@@ -94,10 +98,11 @@ function thinkRow(b, ctx) {
 }
 function toolRow(b, ctx) {
   const T = TOOLS[b.name] || [b.name, b.name, () => ''], r = row(FAMILY[b.name] || 'find', ctx, b), kids = []; let drawn;
+  r.node.dataset.tool = b.name;
   return { node: r.node, sync() {
     const run = b.status === 'running', now = run && b.subs?.filter(Boolean).filter(s => s.status === 'running').map(s => s.text).filter(Boolean).at(-1);
     r.set({ status: b.status, title: run ? T[0] : b.status === 'failed' ? `Couldn’t finish: ${T[0].toLowerCase()}` : b.status === 'stopped' ? `${T[0]} (stopped)` : T[1],
-      detail: now || T[2](b.args || {}), meta: run ? (b.f != null ? `${Math.round(b.f * 100)}%` : '') : took(b.ms), f: run ? b.f : null,
+      detail: now || T[2](b.args || {}), meta: run ? (b.f != null ? `${Math.round(b.f * 100)}%` : '') : took(b.ms), f: run ? b.f : null, busy: run,
       sub: dot([b.name, b.model, b.cost && usd(b.cost)]),
       body(n) {
         const subs = (b.subs || []).filter(Boolean);

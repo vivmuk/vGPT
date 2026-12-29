@@ -75,6 +75,41 @@ test('a tool cut off by a restart is reported to the model', async () => {
   assert.match(last.at(-1).content, /restarted before this finished/);
 });
 
+test('a queued video survives a restart and is delivered without queuing twice', async () => {
+  mock.script.push({ tools: [['generate_video', { prompt: 'waves in the sun', duration_seconds: 5 }]] }, { content: 'Here is your clip' });
+  const rid = id('8');
+  await start(rid, { ...ask('make a video of waves'), settings: { budget: 5, approveOver: 5 } });
+  await until(() => mock.calls.some(c => c.url === '/video/queue'));
+  await until(() => { const s = snap(rid); return s.includes('"jobs"') && s.includes('"queueId"'); });
+  await down('SIGTERM');
+  mock.script.length = 0; mock.script.push({ content: 'Here is your clip' });
+  await boot();
+  const ev = await follow(rid);
+  assert.equal(ev.at(-1).status, 'done');
+  assert.equal(ev.filter(e => e.type === 'tool_start').length, 1, 'the row is not started twice');
+  const ended = ev.find(e => e.type === 'tool_end');
+  assert.equal(ended.ok, true);
+  assert.equal(ended.files?.[0]?.kind, 'video');
+  assert.equal(mock.calls.filter(c => c.url === '/video/queue').length, 1, 'the paid job was not queued again');
+  assert.ok(ev.some(e => e.type === 'tool_progress' && e.model === 'Wan 3'), 'the chosen video model is visible while running');
+  assert.match(ev.filter(e => e.type === 'text').map(e => e.d).join(''), /Here is your clip/);
+});
+
+test('a direct video also survives a restart without queuing twice', async () => {
+  const queues = () => mock.calls.filter(c => c.url === '/video/queue').length;
+  const had = queues(), rid = id('a');
+  await start(rid, { settings: { budget: 5, approveOver: 5 }, direct: { tool: 'generate_video', args: { prompt: 'direct waves', duration_seconds: 5 } } });
+  await until(() => queues() === had + 1);
+  await until(() => { const s = snap(rid); return s.includes('"jobs"') && s.includes('"queueId"'); });
+  await down('SIGTERM');
+  await boot();
+  const ev = await follow(rid);
+  assert.equal(ev.at(-1).status, 'done');
+  assert.equal(ev.find(e => e.type === 'tool_end')?.ok, true);
+  assert.equal(queues(), had + 1);
+  assert.ok(ev.some(e => e.type === 'tool_end' && e.files?.[0]?.kind === 'video'));
+});
+
 test('a run that stopped at its limit can still be continued after a restart', async () => {
   mock.script.length = 0;
   for (let i = 0; i < 20; i++) mock.script.push({ tools: [['web_search', { query: `q${i}` }]] });

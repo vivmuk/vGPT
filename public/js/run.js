@@ -34,7 +34,7 @@ export function apply(turn, ev, chat) {
     case 'chat_end':
       turn.metrics = ev.metrics; if (ev.sources?.length) turn.sources = ev.sources;
       if (ev.cut) B.push({ t: 'note', text: 'The reply hit its output limit. Raise “Max output tokens” or ask it to continue.' }); break;
-    case 'tool_progress': { const b = tool(ev.id); if (b) { b.f = ev.f; touch(b); } break; }
+    case 'tool_progress': { const b = tool(ev.id); if (!b) break; if ('f' in ev) b.f = ev.f; if (ev.note) b.note = ev.note; if (ev.model) { b.model = ev.model; b.modelId = ev.modelId; } touch(b); break; }
     case 'sub': { const b = tool(ev.id); if (b) { (b.subs ||= [])[ev.i] = { title: ev.title, model: ev.model || b.subs[ev.i]?.model, status: ev.status, text: ev.text || b.subs[ev.i]?.text, log: b.subs[ev.i]?.log || [] }; touch(b); } break; }
     case 'sub_log': { const b = tool(ev.id), s = b?.subs?.[ev.i]; if (s) { const { type, id, i, n, ...e } = ev; s.log.push(e); touch(b); } break; }
     case 'tool_end': {
