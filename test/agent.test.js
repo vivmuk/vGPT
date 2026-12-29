@@ -4,7 +4,7 @@ const os = require('os'), fs = require('fs'), path = require('path');
 const express = require('express');
 const { startMock, PNG } = require('./mock-venice');
 
-let mock, server, base, dir;
+let mock, server, base, dir, runs;
 const KEY = { 'x-venice-key': 'user-key', 'content-type': 'application/json' };
 
 before(async () => {
@@ -14,11 +14,17 @@ before(async () => {
   const app = express();
   app.use((q, s, n) => (q.path.startsWith('/api/files/') ? n() : express.json({ limit: '20mb' })(q, s, n)));
   const requireKey = (q, s) => q.get('x-venice-key') || 'shared-key';
-  require('../lib/routes')(app, { requireKey, sharedKey: 'shared-key', webRoot: path.join(__dirname, '..', 'public') });
+  ({ runs } = require('../lib/routes')(app, { requireKey, sharedKey: 'shared-key', webRoot: path.join(__dirname, '..', 'public') }));
   await new Promise(r => { server = app.listen(0, '127.0.0.1', r); });
   base = `http://127.0.0.1:${server.address().port}`;
 });
-after(() => { server.close(); server.closeAllConnections(); mock.close(); fs.rmSync(dir, { recursive: true, force: true }); setTimeout(() => process.exit(process.exitCode || 0), 200).unref(); });
+after(async () => {
+  server.close(); server.closeAllConnections(); mock.close();
+  // A final event can reach the client before the asynchronous checkpoint finishes.
+  for (const r of runs.values()) while (r.saving) await r.savedWrite;
+  fs.rmSync(dir, { recursive: true, force: true });
+  setTimeout(() => process.exit(process.exitCode || 0), 200).unref();
+});
 beforeEach(() => { mock.calls.length = 0; mock.script.length = 0; mock.fail = {}; });
 
 const post = async (p, b, headers = KEY) => { const r = await fetch(base + p, { method: 'POST', headers, body: JSON.stringify(b) }); return { status: r.status, body: await r.json() }; };
@@ -256,4 +262,41 @@ test('compaction shrinks old results and keeps the transcript valid', () => {
   assert.deepEqual(calls.map(c => c.id), ms.filter(m => m.role === 'tool').map(m => m.tool_call_id));
   calls.forEach(c => JSON.parse(c.function.arguments));
   assert.equal(ms.at(-1).content.length, 20_000, 'the newest result is untouched');
+});
+
+test('lead refusal is attributed to chat, without media submission or rerouting',async()=>{
+  const {mediaSummary,traceMarkdown}=await import('../public/js/report.js');
+  const content="I'm not able to generate that image. I did not submit it.";
+  mock.script.push({content});
+  const r=await run('Create a Miami street portrait');
+  assert.equal(chats().length,1);
+  assert.equal(chats()[0].body.tool_choice,'auto');
+  assert.equal(r.of('tool_start').length,0);
+  assert.ok(!mock.calls.some(c=>/^\/(image|video)\//.test(c.url)));
+  const [use]=r.of('model');
+  assert.equal(use.dispatch.finish,'stop');
+  assert.deepEqual(use.dispatch.returned,[]);
+  assert.ok(use.dispatch.offered.includes('generate_image'));
+  const t={role:'assistant',model:use.model,blocks:[{t:'reason',use},{t:'text',text:r.text}]};
+  assert.match(mediaSummary(t),/declined in chat.*No image or video request was submitted/);
+  assert.match(traceMarkdown({title:'Example',turns:[t]},[t]),/Media tools sent: .*generate_image.*Calls returned: none/);
+  t.blocks[1].text='What style would you like?';
+  assert.doesNotMatch(mediaSummary(t),/declined/);
+  t.chatFiltered=true;
+  assert.match(mediaSummary(t),/chat content filter/);
+});
+
+test('unparseable tool finish is not a successful text answer or a reason to retry',async()=>{
+  mock.script.push({finish:'tool_calls',content:'Calling an image tool.'});
+  const r=await run('Create a mountain photo');
+  assert.equal(chats().length,1);
+  assert.equal(r.of('tool_start').length,0);
+  assert.match(r.done.error.message,/no usable function/);
+});
+
+test('normal image request records the returned function and executes it once',async()=>{
+  mock.script.push({tools:[['generate_image',{prompt:'Miami skyline'}]]},{content:'Done'});
+  const r=await run('Create a Miami skyline photograph');
+  assert.deepEqual(r.of('model')[0].dispatch.returned,['generate_image']);
+  assert.equal(mock.calls.filter(c=>c.url==='/image/generate').length,1);
 });
