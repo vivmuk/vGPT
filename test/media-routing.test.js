@@ -104,4 +104,39 @@ test('a policy rejection stops retrying media in the same agent run', async () =
   const later=await r.callTool(call('b','different phrasing'));
   assert.equal(later.ok,false); assert.match(later.text,/already occurred/);
   assert.equal(sent,1);
+  const ends = r.events.filter(e => e.type === 'tool_end');
+  assert.equal(ends[0].media.policy,true);
+  assert.equal(ends[0].media.stage,'generate');
+  assert.equal(ends[1].media.stage,'local');
+});
+
+test('manual media choices cannot use an abliterated model', async()=>{
+  const blocked=model('example','image'); blocked.model_spec.name='Example Abliterated';
+  const ctx=context({},[blocked]);
+  assert.equal(pickMedia([blocked],'image'),null);
+  await assert.rejects(execute.generate_image({model:blocked.id,prompt:'a cabin'},ctx),/not available/);
+  assert.equal(ctx.calls.length,0);
+});
+test('report separates a chat answer, local issues, provider rejection and unknown receipt',async()=>{
+  const {mediaSummary, showMediaNote}=await import('../public/js/report.js');
+  const t={mode:'agent',model:'Lead',blocks:[]};
+  assert.equal(showMediaNote(t,'The portrait is off the table.',''),true);
+  assert.match(mediaSummary(t),/Lead.*No image/);
+  t.routing={mediaEnabled:false};
+  assert.match(mediaSummary(t),/disabled/);
+  t.chatFiltered=true;
+  assert.match(mediaSummary(t),/chat content filter/);
+  t.chatFiltered=false;
+  const b={t:'tool',name:'generate_image',status:'failed',modelId:'img'};
+  t.blocks.push(b);
+  assert.match(mediaSummary(t),/unknown/);
+  b.media={stage:'local'};
+  assert.match(mediaSummary(t),/before submission/);
+  b.media={stage:'generate'};
+  assert.match(mediaSummary(t),/unconfirmed/);
+  b.media={stage:'generate',policy:true,http:422};
+  assert.match(mediaSummary(t),/img.*Venice reported.*422/);
+  b.media={stage:'quote',policy:true};b.name='generate_video';
+  assert.match(mediaSummary(t),/No video queued/);
+  b.status='done';assert.equal(showMediaNote(t,'Done','generate a video'),false);
 });

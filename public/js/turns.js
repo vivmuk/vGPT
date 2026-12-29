@@ -4,7 +4,7 @@ import { el, icon, button, iconButton, esc, host, usd, secs, copy, fill } from '
 import { md } from './md.js';
 import { typeInfo } from './models.js';
 import { swarmStage } from './stage.js';
-import { tally, speed, openReport, saveTrace } from './report.js';
+import { tally, speed, openReport, saveTrace, mediaSummary, showMediaNote } from './report.js';
 
 const q = (s, n = 90) => (s ? `“${String(s).length > n ? String(s).slice(0, n).trim() + '…' : s}”` : '');
 const count = (v) => (Array.isArray(v) ? v.length : +v || 0);
@@ -195,10 +195,14 @@ export function assistantTurn(t, ctx) {
     err.replaceChildren(...(t.error ? [el('div', { class: 'error', role: 'alert' }, el('p', { text: t.error.message }), ['key', 'credits', 'FREE_LIMIT', 'NO_API_KEY'].includes(t.error.code) && button('Open settings', 'key', ctx.settings))] : t.status === 'stopped' ? [el('p', { class: 'note', text: 'Stopped.' })] : []));
     if (live) return fill(foot);
     const said = text(t), r = tally(t), tok = r.in + r.out;
+    const previous = ctx.chat.turns[ctx.chat.turns.indexOf(t)-1];
+    if (showMediaNote(t, said, previous?.role === 'user' ? previous.text : '')) {
+      err.append(el('p', { class:'note', text:mediaSummary(t) }));
+    }
     fill(foot,
       t.more > 0 && ctx.isLast(t) && el('div', { class: 'more-calls' }, el('p', { text: 'It stopped at the tool call limit. It can carry on from here with everything it has so far.' }), button(`Keep going with ${t.more} more calls`, null, () => ctx.extend(t), 'btn primary')),
       said && iconButton('Copy reply', 'copy', () => copy(said)),
-      r.models.length > 0 && iconButton('Run report', 'info', () => openReport(t, ctx.chat)),
+      (r.models.length > 0 || r.calls || t.routing) && iconButton('Run report', 'info', () => openReport(t, ctx.chat)),
       t.blocks.some(b => b.t === 'reason') && iconButton('Download reasoning', 'download', () => saveTrace(ctx.chat, [t])),
       ctx.isLast(t) && iconButton('Try again', 'retry', () => ctx.retry(t)),
       ctx.isLast(t) && t.mode === 'direct' && button('Try another model', 'split', () => ctx.compare(t), 'btn quiet'),

@@ -6,6 +6,47 @@ const num = (n) => Math.round(n).toLocaleString();
 const dot = (parts) => parts.filter(Boolean).join(' · ');
 const LIST = (b) => (b.subs || []).filter(Boolean);
 
+const isVisualCall = b => b.t === 'tool' && ['generate_image','edit_image','generate_video'].includes(b.name);
+
+// Report the recorded boundary. Free-form assistant prose isn't evidence of a
+// provider rejection. Older turns may only have tool_start and tool_end.
+export function mediaSummary(t) {
+  const calls = t.blocks.filter(isVisualCall);
+  const lead = t.model || t.routing?.id || 'The chat model';
+  if (!calls.length) {
+    if (t.chatFiltered) return lead + ' reported a chat content filter. No image or video tool call was recorded.';
+    if (t.routing?.mediaEnabled === false) return 'Image and video tools were disabled in Settings for this run.';
+    if (t.limit) return 'The run reached its ' + (t.limit === 'budget' ? 'spending' : 'tool call') + ' limit. No image or video tool call was recorded.';
+    if (t.mode === 'direct' && t.type === 'text') return 'Direct chat uses a text model. No image or video tool was called.';
+    return lead + ' · No image or video tool call was recorded.';
+  }
+  return [...new Set(calls.map(b => {
+    const label = JOBS[b.name] + (b.modelId || b.model ? ' · ' + (b.modelId || b.model) : '');
+    const { stage, policy, http } = b.media || {};
+    const suffix = http ? ' (HTTP ' + http + ')' : '';
+    if (b.status === 'done') return label + ' · Completed';
+    if (b.status === 'stopped') return label + ' · Interrupted. Submission status unknown.';
+    if (stage === 'local') return label + ' · Stopped in vGPT before submission.';
+    if (stage === 'beforeQueue') return label + ' · Stopped before the video was queued.';
+    if (stage === 'quote') return label + (policy ? ' · Venice declined the quote under its policy.' : ' · Video quote failed.') + ' No video queued.' + suffix;
+    if (policy) return label + ' · Venice reported a policy or consent restriction.' + suffix;
+    if (stage === 'queued') return label + ' · Video queued. Completion failed.';
+    if (stage === 'response') return label + ' · Venice responded. No usable output was saved.';
+    if (http) return label + ' · Venice returned an error' + suffix;
+    if (stage) return label + ' · Submission attempted. Receipt unconfirmed.';
+    return label + ' · Tool failed. Submission status unknown.';
+  }))].join(' ');
+}
+
+// Keep the footer quiet on ordinary chat. This only controls visibility.
+export function showMediaNote(t, reply, question) {
+  if (t.blocks.some(isVisualCall)) {
+    return t.blocks.some(b => b.status === 'failed' && isVisualCall(b));
+  }
+  return t.chatFiltered || /\b(?:create|make|draw|render|generate|edit|animate|produce|paint)\b.{0,70}\b(?:image|photo|portrait|picture|video|clip|illustration|animation)s?\b/i.test((question || '').slice(0,500))
+    || /\b(?:image|video|portrait|photo|picture|illustration|animation)s?\b/i.test(reply) && /\b(?:decline|cannot|can['’]t|won['’]t|off the table|not able|unable|refuse)\b/i.test(reply);
+}
+
 /** Everything is derived from the saved steps, so it works for older chats too. */
 export function tally(t) {
   const models = new Map(), tools = new Map();
@@ -35,7 +76,8 @@ export const speed = (n) => (n == null ? '' : `${n < 10 ? n.toFixed(1) : num(n)}
 const facts = (t, r) => [
   ['Speed', speed(r.tps)], ['Time', t.ms && secs(t.ms)], ['First token', t.metrics?.ttft && `${(t.metrics.ttft / 1000).toFixed(1)}s`],
   ['Read', r.in && `${num(r.in)} tokens${r.cached ? `, ${num(r.cached)} from cache` : ''}`], ['Wrote', r.out && `${num(r.out)} tokens${r.think ? `, ${num(r.think)} of them reasoning` : ''}`],
-  ['Tool calls', r.calls && [...r.tools].map(([n, k]) => (k > 1 ? `${n} ×${k}` : n)).join(', ')], ['Cost', t.cost != null && usd(t.cost)],
+  ['Media', mediaSummary(t)],
+  ['Tool calls', r.calls ? [...r.tools].map(([n, k]) => (k > 1 ? `${n} ×${k}` : n)).join(', ') : 'None'], ['Cost', t.cost != null && usd(t.cost)],
 ].filter(x => x[1]);
 const JOBS = { generate_image: 'Images', edit_image: 'Image edits', process_image: 'Image processing', generate_video: 'Video', generate_music: 'Music', text_to_speech: 'Speech', transcribe_audio: 'Transcription', analyze_media: 'Looking at media', x_search: 'X search' };
 const jobs = (m) => [...m.jobs].map(j => JOBS[j] || j).join(', ');
