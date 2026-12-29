@@ -34,6 +34,16 @@ const jsonBody = express.json({ limit: '60mb' });
 const textBody = express.text({ type: 'text/plain', limit: '60mb' });
 app.use((req, res, next) => (req.path.startsWith('/api/files/') ? next() : jsonBody(req, res, (e) => (e ? next(e) : textBody(req, res, next)))));
 
+const { excluded } = require('./lib/router');
+// Classic Studio has its own proxy and can retain an old model selection.
+app.use('/api', (req,res,next) => {
+  const body = req.body;
+  if (req.method === 'POST' && [body?.model,body?.modelId].some(id => id && excluded({id}))) {
+    return res.status(400).json({ error: 'This model is excluded from vGPT.' });
+  }
+  next();
+});
+
 // CORS for the /api surface.
 app.use('/api', (req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -232,8 +242,13 @@ app.get('/api/models', async (req, res) => {
   }
   try {
     const r = await veniceFetch(key, `/models?type=${encodeURIComponent(type)}`);
-    const text = await r.text();
-    if (r.ok) modelCache.set(cacheKey, { at: Date.now(), body: text });
+    let text = await r.text();
+    if (r.ok) {
+      const result = JSON.parse(text);
+      if (Array.isArray(result.data)) result.data = result.data.filter(m => !excluded(m));
+      text = JSON.stringify(result);
+      modelCache.set(cacheKey, { at: Date.now(), body: text });
+    }
     res.status(r.status).type('application/json').send(text);
   } catch (err) {
     console.error('models:', err.message);

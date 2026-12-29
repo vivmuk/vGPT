@@ -200,3 +200,34 @@ test('unattended timer checks the catalog with the server key, then sleeps until
   assert.equal(p.data.lastCheck,first);
   assert.equal(p.data.events.filter(e=>e.action==='Weekly check').length,1);
 });
+
+test('abliterated models are excluded even for beta, fallback, swarms and weekly checks',async t=>{
+  const list=[model('test-ABLiTeRaTeD'),model('opaque',1,Date.now(),{traits:['abliterated']}),model('heretic-test'),model('other',1,Date.now(),{abliterated:true})];
+  assert.equal(pickText(list,'fast'),null);
+  const p=await make(t,list);await E.configure(p,{beta:true,benchmark:true});
+  assert.equal(pickText(list,'router'),null);
+  assert.deepEqual(pickTeam(list,'reasoning',3),[null,null,null]);
+  let calls=0;
+  assert.equal(await probe(p,'mock',{json:async()=>{calls++;}}),false);
+  assert.equal(calls,0);
+});
+test('saved direct, pinned and resumed model choices respect the exclusion',async()=>{
+  const {Run}=require('../lib/agent');
+  const selected=model('excluded-abliterated'), normal=model('normal');
+  const r=new Run({id:'test',key:'mock',store:{},input:{settings:{orchestrator:selected.id},messages:[{role:'user',content:'Hi'}]},limits:{maxSteps:50,budget:5}});
+  r.models=[selected,normal]; r.loop=async state=>state.model;
+  assert.equal((await r.runAgent()).id,normal.id);
+  r.saved={model:selected.id,role:'fast'};
+  assert.equal((await r.runAgent()).id,normal.id);
+  r.input.chat={model:selected.id};
+  await assert.rejects(r.runChat(),/unavailable/);
+});
+
+test('learn video costs separately from policy blocks without storing prompts',async t=>{
+  const list=[{id:'video',type:'video',model_spec:{}}],p=await make(t,list);
+  E.observe(list,list[0],true,100,.04,{video:{quote:.04,resolution:'360p',duration:'5s',audio:false,prompt:'private detail'}});
+  E.observe(list,list[0],false,100,0,{policy:true});
+  const s=p.data.stats.video;
+  assert.equal(s.restricted,1);assert.equal(s.fail,0);assert.equal(s.cost,.04);
+  assert.deepEqual(s.lastVideo,{quote:.04,resolution:'360p',duration:'5s',audio:false});
+});

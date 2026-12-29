@@ -1,6 +1,7 @@
 // Everything Direct mode needs to know about a model: how to describe it, and
 // which Venice parameters it accepts. Fields come from the live catalog, so a
 // parameter is only offered (and only sent) when the chosen model supports it.
+import { usd } from './util.js';
 import { catalog, settings } from './data.js';
 
 export const TYPES = [
@@ -26,14 +27,14 @@ export function current(type = settings.direct.type) {
 }
 export function price(m) {
   const p = spec(m).pricing; if (!p) return m?.type === 'video' ? 'quoted per clip' : '';
-  const d = (n) => Number.isFinite(n) ? `$${n < 0.01 ? n.toPrecision(1) : +n.toFixed(3)}` : '—';
+  const d = (n) => usd(n) || '—';
   if (m.type === 'text') return p.input ? `${d(p.input.usd)} in · ${d(p.output?.usd)} out /1M` : '';
   if (p.generation) return `${d(p.generation.usd)} each`;
   if (p.inpaint) return `${d(p.inpaint.usd)} each`;
   const r = p.resolutions && Object.values(p.resolutions)[0]; if (r?.usd != null) return `from ${d(r.usd)}`;
   const q = p.quality && Object.values(Object.values(p.quality)[0] || {})[0]; if (q?.usd != null) return `from ${d(q.usd)}`;
   if (m.type === 'tts' && p.input) return `${d(p.input.usd)} /1M characters`;
-  if (p.per_audio_second) return `$${p.per_audio_second.usd} /s`;
+  if (p.per_audio_second) return `${d(p.per_audio_second.usd)} /s`;
   if (p.per_second) return `${d(p.per_second.usd)} /s`;
   return '';
 }

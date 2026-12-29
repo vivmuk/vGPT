@@ -1,4 +1,4 @@
-import { $, el, icon, button, iconButton, toast, copy, download, dialog, confirmBox, usd, newId, fill } from './util.js';
+import { $, el, icon, button, iconButton, toast, copy, download, dialog, confirmBox, usd, amount, newId, fill } from './util.js';
 import { settings, saveSettings, account, setAccount, api, getJson, postJson, db, keepFile, blobOf, urlOf, ensureServed, withFiles, catalog, loadCatalog } from './data.js';
 import * as M from './models.js';
 import * as R from './run.js';
@@ -157,6 +157,19 @@ async function send() {
   begin(settings.mode, settings.mode === 'direct' ? { type, model: M.current(type) } : {});
 }
 
+// Keep an unsuccessful source edit visible to later agent turns. A short
+// confirmation cannot silently opt into an unchanged, potentially paid clip.
+function failedEditFrames(c) {
+  const failed = new Set();
+  for (const t of c.turns) {
+    if (t.role === 'user' && /\b(?:use|animate|keep|video of) (?:the |that |it )?(?:original|unchanged|as[- ]is)\b/i.test(t.text)) failed.clear();
+    for (const b of t.blocks || []) {
+      if (b.name !== 'edit_image' || b.status !== 'failed') continue;
+      for (const h of [].concat(b.args?.images || b.args?.image || [])) failed.add(h);
+    }
+  }
+  return [...failed];
+}
 const agentHistory = (c) => {
   const out = [];
   c.turns.forEach((t, i) => {
@@ -164,7 +177,10 @@ const agentHistory = (c) => {
     if (t.role === 'user') out.push({ role: 'user', content: t.text, files: t.files });
     else if (c.turns[i + 1]?.role !== 'assistant') { // when models were compared, keep the last answer
       const made = t.blocks.flatMap(b => b.recs || []).map(f => f.title || f.prompt).filter(Boolean);
-      out.push({ role: 'assistant', content: turnText(t) || (made.length ? `Made: ${made.join('; ').slice(0, 500)}` : 'No answer was given: the run stopped early.') });
+      const media = t.blocks.filter(b => ['generate_image','edit_image','generate_video'].includes(b.name)).map(b =>
+        [b.name, b.status, b.modelId, b.args?.image, ...(b.args?.images || []), '→', ...(b.files || ['no output'])].filter(Boolean).join(' '));
+      const reply = turnText(t) || (made.length ? `Made: ${made.join('; ').slice(0, 500)}` : 'No answer was given: the run stopped early.');
+      out.push({ role: 'assistant', content: [reply, ...media].join('\n') });
     }
   });
   return out;
@@ -196,7 +212,7 @@ async function begin(mode, { type, model } = {}) {
     const { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode, referenceRights, referenceSubject, swarm, whenOut, effort, quality, off, instructions } = settings;
     const opts = { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode, referenceRights, referenceSubject, swarm, whenOut, effort, quality, off, instructions };
     if (mode === 'direct' && type === 'text') await R.start(t, c, { files: [], chat: M.chatBody(model, await directHistory(c, model)) });
-    else await R.start(t, c, mode === 'direct' ? { settings: opts, direct: { tool: model.type === 'upscale' ? 'process_image' : M.typeInfo(type).tool, args: M.mediaArgs(model, user.text, user.files) } } : { settings: opts, messages: agentHistory(c) });
+    else await R.start(t, c, mode === 'direct' ? { settings: opts, direct: { tool: model.type === 'upscale' ? 'process_image' : M.typeInfo(type).tool, args: M.mediaArgs(model, user.text, user.files) } } : { settings: { ...opts, failedEditFrames: failedEditFrames(c) }, messages: agentHistory(c) });
     await R.follow(t, c, () => refresh(c));
     if (mode === 'direct' && type !== 'text') for (const b of t.blocks) if (b.t === 'tool' && b.name === 'transcribe_audio' && b.text) { t.blocks.push({ t: 'text', text: b.text }); delete b.text; b.v++; }
   } catch (e) {
@@ -286,7 +302,7 @@ function agentOptions() {
     pick('Lead model', 'orchestrator', [['', 'Automatic (recommended)'], ...M.byType('text').filter(m => M.caps(m).supportsFunctionCalling).map(m => [m.id, M.modelName(m)])], 'Plans the work and calls the tools.'),
     pick('Media quality', 'quality', [['', 'Automatic'], ['draft', 'Draft, cheapest'], ['standard', 'Standard'], ['best', 'Best, costs most']]),
     pick('Spending limit per request', 'budget', [1, 2, 5, 10, 25, 50].map(n => [n, `$${n}`]), 'Tools stop when a run reaches this.', Number),
-    pick('Ask before an item costs over', 'approveOver', [[0, 'Always ask'], [0.1, '$0.10'], [0.5, '$0.50'], [1, '$1'], [3, '$3'], [1000, 'Never ask']], null, Number),
+    pick('Ask before this run goes over', 'approveOver', [[0, 'Always ask'], [0.1, '$0.10'], [0.5, '$0.50'], [1, '$1'], [3, '$3'], [1000, 'Never ask']], 'Includes spending and pending tool costs in USD equivalent. Approval covers the rest of the run up to its limit. Unpriced jobs still need confirmation.', Number),
     uses('Web access', 'web', 'Search the web and X, and read pages.'), uses('Make media', 'media', 'Images, video, music and speech.'),
     check('Private models only', 'privateOnly', 'Requires private models, even if that means a task has no compatible model.'),
     el('div', { class: 'field long' }, el('label', { for: 's_instructions', text: 'Standing instructions' }), el('textarea', { id: 's_instructions', rows: 3, maxlength: 4000, placeholder: 'Such as: keep answers short, use metric units', value: settings.instructions, oninput: e => { settings.instructions = e.target.value; saveSettings(); } }), el('small', { text: 'Added to every Agent and Swarm request.' })));
@@ -443,7 +459,7 @@ function openSettings() {
         el('div', { class: 'row' }, el('a', { class: 'btn', href: 'https://multigen.up.railway.app/', target: '_blank', rel: 'noopener noreferrer', text: 'Venice model catalogue' }), el('a', { class: 'btn', href: 'https://docs.venice.ai/', target: '_blank', rel: 'noopener noreferrer', text: 'API documentation' })))),
       el('section', {}, el('h3', { text: 'App' }), el('div', { class: 'fields' }, pick('Appearance', 'theme', [['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']])),
         el('div', { class: 'row' }, el('a', { class: 'btn', href: '/studio/', text: 'Open classic studio' }), button('Delete all chats', null, async () => { if (!await confirmBox('Delete all chats?', 'Every chat and file will be removed from this browser. This can’t be undone.', 'Delete all')) return; for (const c of chats.values()) for (const t of c.turns) if (t.runId) R.forget(t).catch(() => {}); saving.forEach(t => clearTimeout(t)); chats.clear(); await db.clear('chats'); await db.clear('blobs'); d.close(); newChat(); }))));
-    if (account.key) getJson('/api/billing/balance').then(b => { const x = b.balances || {}; bal.textContent = [x.usd != null && `$${(+x.usd).toFixed(2)}`, x.diem != null && `${(+x.diem).toFixed(1)} DIEM`].filter(Boolean).join(' · '); }).catch(() => {});
+    if (account.key) getJson('/api/billing/balance').then(b => { const x = b.balances || {}; bal.textContent = [x.usd != null && usd(+x.usd), x.diem != null && `${amount(+x.diem)} DIEM`].filter(Boolean).join(' · '); }).catch(() => {});
   };
   show();
 }

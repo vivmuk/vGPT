@@ -1,5 +1,5 @@
 // Lazy-loaded only when the dashboard opens.
-import { el, fill, dialog, button, confirmBox, toast } from './util.js';
+import { el, fill, dialog, button, confirmBox, toast, usd, amount } from './util.js';
 import { getJson, postJson, catalog } from './data.js';
 import { price, badges, modelName } from './models.js';
 
@@ -7,7 +7,7 @@ const hint = text => el('p', { class:'hint', text });
 const field = (label, control, text) => el('label', { class:'field' }, label, control, text && el('small',{text}));
 const when = n => new Date(n).toLocaleString(undefined, { month:'short',day:'numeric',hour:'numeric',minute:'2-digit' });
 const tags = items => items.filter(Boolean).join(' · ');
-const money = n => '$' + Number(n || 0).toFixed(4);
+const money = n => usd(Number(n || 0));
 const toggle = (label, checked, help) => el('label',{class:'field check'},
   el('input',{type:'checkbox',checked}), el('span',{},label,el('small',{text:help})));
 const choice = (value,list) => el('select',{},list.map(([v,text])=>el('option',{value:v,selected:value===v,text})));
@@ -60,7 +60,7 @@ export function openRouting(redraw) {
       field('Release preference',release),discover,beta,learn,benchmark,
       field('Monthly benchmark budget (DIEM)',budget,'Maximum 10 DIEM per UTC month. Zero disables checks. We verify your DIEM balance before each test. Venice may use other funds if the balance changes.'),
       o.benchmark && hint(info.running ? 'Checking models…' : info.nextCheck && info.nextCheck>Date.now() ? 'Next check due '+when(info.nextCheck) : 'Due at the next idle check'),
-      hint(info.ledger.month+' UTC · '+Number(info.ledger.spent).toFixed(4)+' DIEM spent or reserved'),
+      hint(info.ledger.month+' UTC · '+amount(Number(info.ledger.spent))+' DIEM spent or reserved'),
       button('Save preferences',null,async()=>{
         const checked=label=>label.querySelector('input').checked;
         if (!budget.checkValidity() || (checked(benchmark) && !(+budget.value>0))) return toast('Enter a monthly budget between 0.01 and 10 DIEM to enable benchmarks.','err');
@@ -85,7 +85,8 @@ export function openRouting(redraw) {
       counts.textContent=rows.length ? (offset+1)+'–'+Math.min(rows.length,offset+12)+' of '+rows.length+' models' : 'No matching models';
       fill(list,rows.slice(offset,offset+12).map(m=>{
         const s=info.stats[m.id], probe=info.probes[m.id], n=traffic(m);
-        const summary=n ? tags([s.ok+'/'+n+' successful',s.ok && s.latency+' ms',money(s.cost)+' total']) : 'No recorded calls';
+        const summary=s ? tags([n && s.ok+'/'+n+' successful',s.ok && s.latency+' ms',s.restricted && s.restricted+' policy blocks',s.cost && money(s.cost)+' equivalent',
+          s.lastVideo && tags(['Last clip',s.lastVideo.duration,s.lastVideo.resolution,money(s.lastVideo.quote)])]) : 'No recorded calls';
         const ratings=info.shared || !info.settings.learn ? null : el('div',{class:'row'},[[-1,'−','Lower priority'],[1,'+','Raise priority']].map(([value,label,desc])=>
           button(label,null,async()=>{if(await send('rate',{id:m.id,rating:s?.rating===value?0:value})) {render();status.textContent='Rating saved';}},
             s?.rating===value?'btn small primary':'btn small',{'aria-label':desc+' for '+m.id,'aria-pressed':String(s?.rating===value),title:desc})));
