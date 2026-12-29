@@ -46,7 +46,9 @@ export const iconButton = (label, ic, onclick, cls = '') => el('button', { type:
 
 export const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
-export const usd = (n) => (n == null ? '' : n === 0 ? '$0' : n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`);
+const costFormat = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 6, useGrouping: false });
+export const amount = n => Number.isFinite(n) ? costFormat.format(n) : '';
+export const usd = n => Number.isFinite(n) ? '$' + amount(n) : '';
 export const secs = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 

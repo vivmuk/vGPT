@@ -140,3 +140,101 @@ test('report separates a chat answer, local issues, provider rejection and unkno
   assert.match(mediaSummary(t),/No video queued/);
   b.status='done';assert.equal(showMediaNote(t,'Done','generate a video'),false);
 });
+
+test('compare only matching first-frame quotes, use lowest resolution and queue one job', async () => {
+  const opts = { durations:['5s','10s'], resolutions:['1080p','360p','720p'], aspect_ratios:['4:5'], audio_configurable:true };
+  const cheap = video('lean-image-to-video',opts);
+  const ctx = context({referenceRights:true,privateOnly:true}, [
+    video('full-image-to-video',opts), cheap, video('public-image-to-video',opts,'anonymized'),
+    video('blocked-abliterated-image-to-video',opts), video('wrong-text-to-video',opts), i2v
+  ]);
+  ctx.direct = false;
+  const original = ctx.venice.json;
+  ctx.venice.json = async (url,body) => {
+    const res = await original(url,body);
+    return url.endsWith('quote') ? {quote:body.model === cheap.id ? .08 : 1.3} : res;
+  };
+  await execute.generate_video({image:'img_1',prompt:'Move across the lake',duration_seconds:10,aspect_ratio:'4:5'},ctx);
+  const quoted = ctx.calls.filter(c=>c.endpoint.endsWith('quote')).map(c=>c.body);
+  assert.equal(quoted.length,2);
+  assert.ok(quoted.every(b => b.audio === false && b.duration === '10s' && b.resolution === '360p' && !b.image_url && !b.prompt));
+  const queued = ctx.calls.filter(c=>c.endpoint.endsWith('/queue'));
+  assert.equal(queued.length,1);
+  assert.equal(queued[0].body.model,cheap.id);
+  for (const [k,v] of Object.entries(quoted.find(b=>b.model===cheap.id))) assert.equal(queued[0].body[k],v);
+  assert.equal(ctx.videoDecision.quote,.08);
+  assert.equal(ctx.selected,cheap);
+});
+test('image input surcharge is included even on a single edit',async()=>{
+  const m=model('edit','inpaint');m.model_spec.pricing.inputImages={included:0,additional:{usd:.025}};
+  const c=context({referenceRights:true},[m]);
+  let held; c.gate=async x=>{held=x.cost;};
+  await execute.edit_image({images:['img_1'],prompt:'Add clouds'},c);
+  assert.ok(Math.abs(held-.075)<1e-9);
+  assert.equal(c.calls[0].endpoint,'/image/edit');
+  assert.equal(c.calls[0].body.model,m.id);
+});
+const makeRun = (settings={}) => new (require('../lib/agent').Run)({id:'test',input:{settings},store:{},limits:{maxSteps:50,budget:5}});
+test('no video is queued from a failed edit on a vague follow-up or a parallel edit',async()=>{
+  const request={id:'vid',function:{name:'generate_video',arguments:JSON.stringify({image:'img_1',prompt:'pan'})}};
+  const r=makeRun({failedEditFrames:['img_1']});
+  assert.match((await r.callTool(request)).text,/original frame/);
+  const other=makeRun();
+  other.batch={calls:[request,{function:{name:'edit_image',arguments:'{"images":["img_1"]}'}}]};
+  assert.match((await other.callTool(request)).text,/Wait for the image edit/);
+});
+test('one approval over one dollar including parallel holds, unknown job still asks',async()=>{
+  const r=makeRun(),a=r.toolContext('a'),b=r.toolContext('b'),c=r.toolContext('c');
+  assert.equal(r.approveOver,1);
+  await a.gate({cost:.8}); await b.gate({cost:.2});
+  assert.equal(r.approvals.size,0);
+  const pending=Promise.all([a.gate({cost:.01}),b.gate({cost:.09})]);
+  assert.equal(r.approvals.size,1);
+  assert.equal(r.events.at(-1).projected,1.01);
+  r.approvals.values().next().value(true);
+  await pending;
+  await c.gate({cost:.1});
+  assert.equal(r.approvals.size,0);
+  const unknown=c.gate({always:true});
+  assert.equal(r.approvals.size,1);r.approvals.values().next().value(false);
+  await assert.rejects(unknown,/declined/);
+});
+test('sub-cent DIEM and token estimates have six significant digits',async()=>{
+  const {usd}=await import('../public/js/util.js'), {chatCost}=require('../lib/router');
+  assert.equal(usd(chatCost({cost:{usd:0,diem:0.00000012345678}})),'$0.000000123457');
+  assert.equal(usd(chatCost({cost:{usd:0.01,diem:.001}})),'$0.011');
+  assert.equal(usd(chatCost({cost:{usd:0},usage:{prompt_tokens:2}}, {model_spec:{pricing:{input:{usd:.1}}}})),'$0.0000002');
+});
+test('report links the unchanged input and failed model even for older records',async()=>{
+  const {tally,sourceTrail,traceMarkdown}=await import('../public/js/report.js');
+  const b={t:'tool',name:'generate_video',model:'Motion',args:{image:'img_1'},status:'done'};
+  const t={role:'assistant',blocks:[b]};
+  const prior={role:'assistant',blocks:[{t:'tool',name:'generate_image',model:'Photo',files:['img_1']},
+    {t:'tool',name:'edit_image',status:'failed',modelId:'failed-editor',args:{images:['img_1']}}]};
+  const chat={turns:[prior,t]};
+  assert.match(sourceTrail(chat,t,b),/Photo.*failed-editor.*unchanged/);
+  assert.equal(tally(prior).models[1].model,'failed-editor');
+  assert.match(traceMarkdown(chat,[prior]),/failed-editor/);
+});
+
+test('simultaneous identical quote inputs share only the in-flight lookup',async()=>{
+  const shared = new Map(), a=context({},[text]), b=context({},[text]);
+  a.videoQuotes=b.videoQuotes=shared;
+  await Promise.all([a,b].map((ctx,i)=>execute.generate_video({prompt:'example '+i},ctx)));
+  assert.equal([...a.calls,...b.calls].filter(c=>c.endpoint==='/video/quote').length,1);
+  assert.equal([...a.calls,...b.calls].filter(c=>c.endpoint==='/video/queue').length,2);
+  assert.equal(shared.size,0);
+});
+test('chat near the threshold requests one approval and releases its estimate',async()=>{
+  const r=makeRun();
+  r.cost=.9999;
+  const pending=r.chatHold({id:'text',model_spec:{pricing:{input:{usd:1},output:{usd:2}}}},
+    {messages:[{role:'user',content:'hello'}],max_completion_tokens:4000});
+  assert.equal(r.approvals.size,1);
+  r.approvals.values().next().value(true);
+  const release=await pending;
+  assert.ok(r.reserved>0);
+  release();
+  assert.equal(r.reserved,0);
+  assert.equal(r.cost,.9999);
+});

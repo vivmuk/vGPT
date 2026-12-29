@@ -17,7 +17,7 @@ export function apply(turn, ev, chat) {
       b.text += ev.d; touch(b); break;
     }
     case 'plan': { const b = B.find(x => x.t === 'plan'); if (b) { b.steps = ev.steps; touch(b); } else B.push({ t: 'plan', steps: ev.steps }); break; }
-    case 'tool_start': B.push({ t: 'tool', id: ev.id, name: ev.name, args: ev.args, status: 'running' }); break;
+    case 'tool_start': B.push({ t: 'tool', at: ev.at, id: ev.id, name: ev.name, args: ev.args, status: 'running' }); break;
     // What each model call cost and took, attached to the thinking that came out of it.
     case 'model': {
       turn.chatFiltered = ev.filtered;
@@ -26,11 +26,11 @@ export function apply(turn, ev, chat) {
       if (b?.t === 'text') b = B.slice(turn.mark || 0).findLast(x => x.t === 'reason' && !x.use);
       else if (b?.t !== 'reason' || b.use) B.push(b = { t: 'reason', text: '' });
       const { type, n, ...use } = ev;
-      if (b) { b.use = use; touch(b); } else (turn.loose ||= []).push(use); // nothing to attach it to, but it still counts
+      if (b) { b.use = use; touch(b); } else B.splice(Math.max(0, B.length - 1), 0, { t: 'reason', use, text: '' }); // keep the call before its reply
       turn.mark = B.length; break;
     }
     // A restart cut a model call short. It is asked again, so drop what it had half said.
-    case 'resumed': while (B.length > (turn.mark || 0) && ['text', 'reason'].includes(last(B).t)) B.pop(); break;
+    case 'resumed': for (const x of B) if (x.approval) { delete x.approval; touch(x); } while (B.length > (turn.mark || 0) && ['text', 'reason'].includes(last(B).t)) B.pop(); break;
     case 'chat_end':
       turn.metrics = ev.metrics; if (ev.sources?.length) turn.sources = ev.sources;
       if (ev.cut) B.push({ t: 'note', text: 'The reply hit its output limit. Raise “Max output tokens” or ask it to continue.' }); break;
@@ -43,8 +43,10 @@ export function apply(turn, ev, chat) {
       for (const f of ev.files || []) { chat.files[f.handle] = f; keepFile(f, chat.id).catch(e => console.warn('keep file', e)); }
       touch(b); break;
     }
-    case 'approval': { const b = tool(ev.call); if (b) { b.approval = { id: ev.id, label: ev.label, cost: ev.cost }; touch(b); } break; }
-    case 'approval_done': { const b = B.find(x => x.approval?.id === ev.id); if (b) { delete b.approval; touch(b); } break; }
+    case 'approval': { let b = tool(ev.call);
+      if (!b) B.push(b = { t: 'note', text: ev.label });
+      b.approval = { id: ev.id, label: ev.label, cost: ev.cost, projected: ev.projected, limit: ev.limit }; touch(b); break; }
+    case 'approval_done': { const b = B.find(x => x.approval?.id === ev.id); if (b) { b.decision = { ...b.approval, ok: ev.ok }; delete b.approval; touch(b); } break; }
     case 'steered': B.push({ t: 'steer', text: ev.text }); if (turn.queued) turn.queued = turn.queued.filter(q => q !== ev.text); break;
     case 'step': turn.steps = ev.used; turn.max = ev.max; if (turn.low) turn.low.left = ev.max - ev.used; break;
     case 'low': turn.low = { left: ev.left, add: ev.add }; break;
@@ -58,6 +60,7 @@ export function apply(turn, ev, chat) {
     case 'notice': B.push({ t: 'note', text: ev.text }); break;
     case 'done':
       turn.low = null; turn.more = ev.more; turn.status = ev.status; turn.cost = ev.cost; turn.ms = ev.ms; if (ev.error) turn.error = ev.error;
+      for (const b of B) if (b.approval) { delete b.approval; touch(b); }
       for (const b of B) if (b.t === 'tool' && b.status === 'running') { b.status = 'stopped'; delete b.approval; touch(b); }
       turn.queued = []; break;
   }

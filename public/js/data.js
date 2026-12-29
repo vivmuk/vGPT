@@ -5,10 +5,17 @@ const LEGACY = 'vgpt.state.v1', KEY = 'vgpt.settings.v2';
 const read = (k) => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch { return {}; } };
 
 export const settings = Object.assign({
-  mode: 'agent', maxSteps: 50, orchestrator: '', budget: 5, approveOver: 0.5, privateOnly: false, safeMode: true, referenceRights: false, referenceSubject: 'unknown', theme: 'auto',
-  swarm: false, whenOut: 'ask', effort: '', quality: '', off: [], instructions: '',
+  mode: 'agent', maxSteps: 50, orchestrator: '', budget: 5, approveOver: 1, privateOnly: false, safeMode: true, referenceRights: false, referenceSubject: 'unknown', theme: 'auto',
+  swarm: false, whenOut: 'auto', effort: '', quality: '', off: [], instructions: '',
   direct: { type: 'text', models: {}, params: {} }, shares: [],
 }, read(KEY));
+// Upgrade the old pair of defaults once. Preserve custom thresholds and limits.
+if (!settings.runApprovalV1) {
+  if (settings.approveOver === 0.5 && settings.whenOut === 'ask') {
+    settings.approveOver = 1; settings.whenOut = 'auto';
+  }
+  settings.runApprovalV1 = true;
+}
 export const saveSettings = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch {} };
 
 // The key and free-use count stay in the classic studio's record so both share them.

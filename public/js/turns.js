@@ -74,7 +74,7 @@ function inputs(a) {
 const links = (list) => el('ul', { class: 'sources' }, list.map(s => el('li', {}, el('a', { href: /^https?:/.test(s.url) ? s.url : '#', target: '_blank', rel: 'noopener noreferrer', text: s.title || s.url }), el('small', { text: host(s.url) }))));
 const usage = (u) => el('dl', { class: 'usage' }, [
   ['Model', u.model], ['Read', u.in != null && `${num(u.in)} tokens${u.cached ? `, ${num(u.cached)} from cache` : ''}`],
-  ['Wrote', u.out != null && `${num(u.out)} tokens${u.think ? `, ${num(u.think)} of them reasoning` : ''}`], ['Took', took(u.ms)], ['Cost', u.usd != null && usd(u.usd)],
+  ['Wrote', u.out != null && `${num(u.out)} tokens${u.think ? `, ${num(u.think)} of them reasoning` : ''}`], ['Took', took(u.ms)], ['Cost', u.usd > 0 && usd(u.usd)],
 ].filter(x => x[1]).flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })]));
 
 // The sentence the model is on now, read from the end so long thoughts stay cheap.
@@ -120,8 +120,8 @@ function approvalCard(b, turn, ctx) {
   const a = b.approval;
   const answer = (ok) => (e) => { e.currentTarget.parentElement.querySelectorAll('button').forEach(x => { x.disabled = true; }); ctx.approve(turn, a.id, ok); };
   return el('div', { class: 'approval', role: 'group', 'aria-label': 'Approve cost' },
-    el('div', {}, el('b', { text: a.label }), el('p', { text: a.cost == null ? 'Venice didn’t return a price for this.' : `This costs ${usd(a.cost)}.` })),
-    el('div', { class: 'row' }, button('Skip it', null, answer(false)), button(a.cost == null ? 'Go ahead' : `Spend ${usd(a.cost)}`, null, answer(true), 'btn primary')));
+    el('div', {}, el('b', { text: a.label }), el('p', { text: a.cost == null ? 'Venice didn’t return a price for this.' : `This costs ${usd(a.cost)}.${a.limit ? ` Estimated run total including pending calls is ${usd(a.projected)}.` : ''}` })),
+    el('div', { class: 'row' }, button(a.limit ? 'Decline increase' : 'Skip it', null, answer(false)), button(a.limit ? `Allow up to ${usd(a.limit)} this run` : a.cost == null ? 'Go ahead' : `Spend ${usd(a.cost)}`, null, answer(true), 'btn primary')));
 }
 const planNode = (b) => el('ol', { class: 'plan', 'aria-label': 'Plan' }, b.steps.map(s => el('li', { class: s.status }, el('span', { class: 'tick' }), s.title)));
 
@@ -206,7 +206,7 @@ export function assistantTurn(t, ctx) {
       t.blocks.some(b => b.t === 'reason') && iconButton('Download reasoning', 'download', () => saveTrace(ctx.chat, [t])),
       ctx.isLast(t) && iconButton('Try again', 'retry', () => ctx.retry(t)),
       ctx.isLast(t) && t.mode === 'direct' && button('Try another model', 'split', () => ctx.compare(t), 'btn quiet'),
-      el('span', { class: 'stats', text: dot([speed(r.tps), t.steps && `${t.steps} tool ${t.steps === 1 ? 'call' : 'calls'}`, t.ms && secs(t.ms), tok && `${num(tok)} tokens`, t.cost != null && usd(t.cost)]) }),
+      el('span', { class: 'stats', text: dot([speed(r.tps), t.steps && `${t.steps} tool ${t.steps === 1 ? 'call' : 'calls'}`, t.ms && secs(t.ms), tok && `${num(tok)} tokens`, t.cost > 0 && usd(t.cost)]) }),
       r.models.length > 0 && el('span', { class: 'stats', text: r.models.map(x => x.model).join(', ') }));
   }
   sync();

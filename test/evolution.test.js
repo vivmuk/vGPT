@@ -222,3 +222,12 @@ test('saved direct, pinned and resumed model choices respect the exclusion',asyn
   r.input.chat={model:selected.id};
   await assert.rejects(r.runChat(),/unavailable/);
 });
+
+test('learn video costs separately from policy blocks without storing prompts',async t=>{
+  const list=[{id:'video',type:'video',model_spec:{}}],p=await make(t,list);
+  E.observe(list,list[0],true,100,.04,{video:{quote:.04,resolution:'360p',duration:'5s',audio:false,prompt:'private detail'}});
+  E.observe(list,list[0],false,100,0,{policy:true});
+  const s=p.data.stats.video;
+  assert.equal(s.restricted,1);assert.equal(s.fail,0);assert.equal(s.cost,.04);
+  assert.deepEqual(s.lastVideo,{quote:.04,resolution:'360p',duration:'5s',audio:false});
+});
