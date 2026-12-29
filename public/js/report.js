@@ -10,6 +10,12 @@ const LIST = (b) => (b.subs || []).filter(Boolean);
 
 const isVisualCall = b => b.t === 'tool' && ['generate_image','edit_image','generate_video'].includes(b.name);
 
+function dispatchText(d) {
+  if (!d) return '';
+  return dot(['Tool choice ' + d.choice, 'Media tools sent: ' + (d.offered.join(', ') || 'none'),
+    'Finish: ' + d.finish, 'Calls returned: ' + (d.returned.join(', ') || 'none')]);
+}
+
 // Report the recorded boundary. Free-form assistant prose isn't evidence of a
 // provider rejection. Older turns may only have tool_start and tool_end.
 export function mediaSummary(t) {
@@ -20,6 +26,15 @@ export function mediaSummary(t) {
     if (t.routing?.mediaEnabled === false) return 'Image and video tools were disabled in Settings for this run.';
     if (t.limit) return 'The run reached its ' + (t.limit === 'budget' ? 'spending' : 'tool call') + ' limit. No image or video tool call was recorded.';
     if (t.mode === 'direct' && t.type === 'text') return 'Direct chat uses a text model. No image or video tool was called.';
+    const d = t.blocks.findLast(b => b.t === 'reason' && b.use?.dispatch)?.use.dispatch;
+    if (d?.finish === 'tool_calls' && !d.returned.length) return lead + ' signaled a tool call, but no usable function was received. No media submission recorded.';
+    if (d?.finish === 'length' && !d.returned.length) return lead + ' reached its output limit. No image or video call was recorded.';
+    if (d?.choice === 'auto' && d.offered.length && !d.returned.length && d.finish === 'stop') {
+      const reply = t.blocks.filter(b => b.t === 'text').map(b => b.text).join(' ');
+      const declined = /\bI(?:['’]m not able to| am unable to| can(?:not|['’]t)| won['’]t)\s+(?:generate|create|make|produce|render|submit)\b/i.test(reply);
+      if (declined) return lead + ' declined in chat. Media tools were available. No image or video request was submitted.';
+      return lead + ' returned text only. Media tools were available. No image or video tool call was recorded.';
+    }
     return lead + ' · No image or video tool call was recorded.';
   }
   return [...new Set(calls.map(b => {
@@ -92,7 +107,7 @@ const fence = (s, lang = '') => { const f = '`'.repeat(Math.max(3, ...[...String
 const spent = (u) => (u ? dot([u.model, u.think && `${num(u.think)} reasoning tokens`, u.out != null && `${num(u.out)} tokens written`, u.ms != null && secs(u.ms), u.usd > 0 && usd(u.usd)]) : '');
 function steps(blocks, h) {
   const out = []; let n = 0;
-  const thought = (text, use) => out.push(`${h} ${++n}. Thought`, spent(use) && `_${spent(use)}_`, text?.trim() || '_This model keeps its reasoning private._');
+  const thought = (text, use) => out.push(`${h} ${++n}. Thought`, spent(use) && `_${spent(use)}_`, dispatchText(use?.dispatch), text?.trim() || '_This model keeps its reasoning private._');
   const tool = (b) => out.push(`${h} ${++n}. Tool: ${b.name}${b.status === 'failed' || b.ok === false ? ' (failed)' : ''}`, dot([b.model || b.modelId, b.media?.video?.why, b.ms != null && secs(b.ms), b.cost && usd(b.cost)]), fence(JSON.stringify(b.args || {}, null, 2), 'json'), b.error && `Error: ${b.error}`, (b.out || b.text) && `Result:\n\n${fence(b.out || b.text)}`);
   for (const b of blocks) {
     const k = b.t || b.kind;
@@ -119,7 +134,7 @@ export function traceMarkdown(chat, turns) {
 }
 const traceJson = (chat, turns) => JSON.stringify({ title: chat.title, exported: new Date().toISOString(), answers: turns.map((t) => {
   const r = tally(t);
-  return { request: asker(chat, t)?.text, status: t.status, ms: t.ms, cost: t.cost, report: { ...r, tools: Object.fromEntries(r.tools), models: r.models.map(m => ({ ...m, jobs: [...m.jobs] })) },
+  return { request: asker(chat, t)?.text, status: t.status, ms: t.ms, cost: t.cost, report: { ...r, media: mediaSummary(t), tools: Object.fromEntries(r.tools), models: r.models.map(m => ({ ...m, jobs: [...m.jobs] })) },
     steps: t.blocks.map(({ v, recs, approval, ...b }) => b) };
 }) }, null, 2);
 const answers = (chat) => chat.turns.filter(t => t.role === 'assistant' && t.status !== 'running');
@@ -185,7 +200,7 @@ function timeline(t, chat) {
           field('Result', b.out || b.text));
       } else {
         const body = k === 'plan' ? b.steps.map(s => s.status + ' · ' + s.title).join('\n\n') : b.text;
-        fill(panel, model && field('Usage', dot([u.modelId, u.in && num(u.in) + ' input', u.cached && num(u.cached) + ' cached', u.think && num(u.think) + ' reasoning tokens', u.first && duration(u.first) + ' to first token', u.billing && 'Cost ' + u.billing])),
+        fill(panel, model && field('Tool dispatch', dispatchText(u.dispatch)), model && field('Usage', dot([u.modelId, u.in && num(u.in) + ' input', u.cached && num(u.cached) + ' cached', u.think && num(u.think) + ' reasoning tokens', u.first && duration(u.first) + ' to first token', u.billing && 'Cost ' + u.billing])),
           body ? el('div', { class:'prose small', html:md(body) }) : el('p', { class:'hint', text:'No reasoning text was returned for this call.' }));
       }
       details.append(panel);
