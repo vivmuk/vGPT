@@ -181,7 +181,7 @@ function timeline(t, chat) {
         fill(panel, field('Model ID', b.modelId), field('Arguments', JSON.stringify(b.args || {}, null, 2)),
           field('Video settings and quote', b.media?.video && JSON.stringify(b.media.video,null,2)),
           field('Approval', decision && dot([decision.ok ? 'Approved' : 'Declined', usd(decision.limit ?? decision.cost)])),
-          field('Submission', dot([b.media?.stage, b.media?.http && 'HTTP ' + b.media.http])),
+          field('Submission', dot([b.media?.stage, b.media?.http && 'HTTP ' + b.media.http, b.media?.adult && 'adult content'])),
           field('Result', b.out || b.text));
       } else {
         const body = k === 'plan' ? b.steps.map(s => s.status + ' · ' + s.title).join('\n\n') : b.text;
