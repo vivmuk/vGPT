@@ -209,8 +209,8 @@ async function begin(mode, { type, model } = {}) {
   c.turns.push(t); draw(); drawComposer(); toEnd(); drawSide(); save(c);
   const user = c.turns.findLast(x => x.role === 'user');
   try {
-    const { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode, referenceRights, referenceSubject, swarm, whenOut, effort, quality, off, instructions } = settings;
-    const opts = { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode, referenceRights, referenceSubject, swarm, whenOut, effort, quality, off, instructions };
+    const { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode, referenceRights, referenceSubject, adultContent, adultConsentAt, swarm, whenOut, effort, quality, off, instructions } = settings;
+    const opts = { maxSteps, orchestrator, budget, approveOver, privateOnly, safeMode, referenceRights, referenceSubject, adultContent, adultConsentAt, swarm, whenOut, effort, quality, off, instructions };
     if (mode === 'direct' && type === 'text') await R.start(t, c, { files: [], chat: M.chatBody(model, await directHistory(c, model)) });
     else await R.start(t, c, mode === 'direct' ? { settings: opts, direct: { tool: model.type === 'upscale' ? 'process_image' : M.typeInfo(type).tool, args: M.mediaArgs(model, user.text, user.files) } } : { settings: { ...opts, failedEditFrames: failedEditFrames(c) }, messages: agentHistory(c) });
     await R.follow(t, c, () => refresh(c));
@@ -434,6 +434,23 @@ function tune(m) {
 }
 const pick = (label, k, opts, hint, cast = String) => el('div', { class: 'field' }, el('label', { for: `s_${k}`, text: label }), el('select', { id: `s_${k}`, onchange: e => { settings[k] = cast(e.target.value); saveSettings(); theme(); drawComposer(); } }, opts.map(([v, l]) => el('option', { value: v, text: l, selected: String(settings[k]) === String(v) }))), hint && el('small', { text: hint }));
 const check = (label, k, hint) => el('label', { class: 'field check' }, el('input', { type: 'checkbox', checked: settings[k], onchange: e => { settings[k] = e.target.checked; saveSettings(); } }), el('span', {}, label, el('small', { text: hint })));
+function confirmAdult() {
+  return new Promise((resolve) => {
+    let ok = false;
+    const age = el('input', { type: 'checkbox' });
+    const consent = el('input', { type: 'checkbox' });
+    const go = button('Confirm and enable', null, () => { ok = true; d.close(); }, 'btn danger');
+    go.disabled = true;
+    const sync = () => { go.disabled = !(age.checked && consent.checked); };
+    age.onchange = consent.onchange = sync;
+    const d = dialog('Confirm adult content (18+)', el('div', {},
+      el('p', { text: 'Adult content generates nudity and explicit sexual imagery. Both statements are required.' }),
+      el('label', { class: 'field check' }, age, el('span', {}, 'I am at least 18 years old.', el('small', { text: 'You must be of legal age where you live.' }))),
+      el('label', { class: 'field check' }, consent, el('span', {}, 'I consent to generating adult content for my own personal use.', el('small', { text: 'I will not create sexual content involving minors, real people without consent, or non-consensual intimate imagery.' }))),
+      el('div', { class: 'row end' }, button('Cancel', null, () => d.close()), go)));
+    d.addEventListener('close', () => resolve(ok));
+  });
+}
 function openSettings() {
   side(false);
   if ($('dialog[data-settings]')) return;
@@ -453,10 +470,21 @@ function openSettings() {
         }))),
       el('section', {}, el('h3', { text: 'Shared links' }), settings.shares.length ? el('ul', { class: 'links' }, settings.shares.map(s => el('li', {}, el('a', { href: `/s/${s.id}`, target: '_blank', rel: 'noopener', text: s.title }), button('Remove', null, async () => { try { await api(`/api/shares/${s.id}`, { method: 'DELETE', headers: { 'x-share-token': s.token } }); } catch (e) { if (e.status !== 404) return toast(e.message, 'err'); } settings.shares = settings.shares.filter(x => x !== s); saveSettings(); show(); toast('Link removed'); }, 'btn small')))) : el('p', { class: 'hint', text: 'Links you create will be listed here.' })),
       el('section', {}, el('h3', { text: 'Media & likeness' }), el('div', { class: 'fields' },
-        check('Blur images flagged as adult', 'safeMode', 'Venice image safe mode affects blurring, not model content permissions or legal compliance.'),
+        check('Blur images flagged as adult', 'safeMode', 'Venice image safe mode affects blurring, not model content permissions or legal compliance. Adult content requests turn it off for that request.'),
         el('label', { class: 'field check' }, el('input', { type: 'checkbox', checked: settings.referenceRights === true, onchange: async e => { const box = e.target; if (box.checked && !await confirmBox('Confirm reference-media rights', 'I confirm I have the necessary permission and consent to use the reference media and likenesses for this purpose, and will comply with applicable law and provider policies. I will not submit exploitative or non-consensual intimate imagery. This is my attestation, not legal or provider verification.', 'I confirm')) { box.checked = false; return; } settings.referenceRights = box.checked; saveSettings(); } }), el('span', {}, 'I have rights and consent to use reference media', el('small', { text: 'Required for image editing and reference/first-frame video generation. You can turn this off at any time.' }))),
         pick('Reference subject', 'referenceSubject', [['unknown', 'Unknown or mixed'], ['person', 'Contains a person or likeness'], ['non-person', 'Objects, scenes, or non-person subjects only']], 'Some providers prohibit person-bearing reference media. Declare the input accurately; this setting does not override provider restrictions.'),
         el('div', { class: 'row' }, el('a', { class: 'btn', href: 'https://multigen.up.railway.app/', target: '_blank', rel: 'noopener noreferrer', text: 'Venice model catalogue' }), el('a', { class: 'btn', href: 'https://docs.venice.ai/', target: '_blank', rel: 'noopener noreferrer', text: 'API documentation' })))),
+      el('section', {}, el('h3', { text: 'Adult content' }), el('div', { class: 'fields' },
+        el('label', { class: 'field check' }, el('input', { type: 'checkbox', checked: settings.adultContent === true, onchange: async e => {
+          const box = e.target;
+          if (box.checked) {
+            if (!await confirmAdult()) { box.checked = false; return; }
+            settings.adultContent = true; settings.adultConsentAt = Date.now(); settings.safeMode = false;
+          } else { settings.adultContent = false; settings.adultConsentAt = null; }
+          saveSettings(); show();
+        } }), el('span', {}, 'Enable adult content (18+)', el('small', { text: 'Required before vGPT generates nudity or explicit adult media. Enabling asks you to confirm you are 18 or older and consent to generating it. Adult requests use Venice’s uncensored image models and turn the adult blur off for that request.' }))),
+        settings.adultContent && el('p', { class: 'hint', text: `Enabled${settings.adultConsentAt ? ` · confirmed ${new Date(settings.adultConsentAt).toLocaleString()}` : ''}. Turn it off any time.` }),
+        el('p', { class: 'hint', text: 'Never use for minors, real people without consent, or non-consensual intimate imagery.' }))),
       el('section', {}, el('h3', { text: 'App' }), el('div', { class: 'fields' }, pick('Appearance', 'theme', [['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']])),
         el('div', { class: 'row' }, el('a', { class: 'btn', href: '/studio/', text: 'Open classic studio' }), button('Delete all chats', null, async () => { if (!await confirmBox('Delete all chats?', 'Every chat and file will be removed from this browser. This can’t be undone.', 'Delete all')) return; for (const c of chats.values()) for (const t of c.turns) if (t.runId) R.forget(t).catch(() => {}); saving.forEach(t => clearTimeout(t)); chats.clear(); await db.clear('chats'); await db.clear('blobs'); d.close(); newChat(); }))));
     if (account.key) getJson('/api/billing/balance').then(b => { const x = b.balances || {}; bal.textContent = [x.usd != null && usd(+x.usd), x.diem != null && `${amount(+x.diem)} DIEM`].filter(Boolean).join(' · '); }).catch(() => {});

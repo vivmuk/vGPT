@@ -55,6 +55,8 @@ In **Settings → Media & likeness**, confirm that you have the necessary rights
 
 The separate **Blur images flagged as adult** preference is passed to Venice's image safe-mode control. It controls blurring, not a model's content policy; video has no equivalent safe-mode parameter. vGPT uses live model metadata, selects compatible image/video workflows, and reports provider rejections instead of retrying policy-blocked requests through other models.
 
+**Adult content is off by default.** Turn on **Settings → Adult content** to unlock nudity and explicit adult media. Enabling requires a fresh confirmation that you are 18 or older and consent to generating adult content. Runs carry that timestamped attestation; without it, an adult media request is stopped locally before any Venice call and the assistant points you back to the setting. With it, the router prefers Venice models labelled uncensored (Lustify for stills, Qwen Edit Uncensored for edits) and passes `safe_mode: false` for that request. Provider content rules still apply. Never use it for minors, real people without consent, or non-consensual intimate imagery. The separate **Blur images flagged as adult** preference remains for non-adult requests.
+
 Image-to-video, first/last-frame transitions, and compatible image-reference-to-video jobs send different request fields. Some specialized video workflows still require Classic Studio. The model catalog and API documentation are linked in Settings.
 
 ### Focused media regression tests

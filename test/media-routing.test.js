@@ -238,3 +238,52 @@ test('chat near the threshold requests one approval and releases its estimate',a
   assert.equal(r.reserved,0);
   assert.equal(r.cost,.9999);
 });
+
+const adultModel = (id, type) => { const m = model(id, type); m.model_spec.uncensored = true; return m; };
+test('adult requests require the 18+ settings attestation before any provider call', async () => {
+  const lustify = adultModel('lustify-v8', 'image');
+  const ctx = context({}, [lustify]);
+  await assert.rejects(execute.generate_image({ prompt: 'a nude adult woman' }, ctx), /Adult content is turned off/);
+  await assert.rejects(execute.generate_image({ prompt: 'her portrait', adult: true }, ctx), /Adult content is turned off/);
+  assert.equal(ctx.calls.length, 0);
+});
+test('adult stills route to the most-uncensored model with the blur filter off', async () => {
+  const lustify = adultModel('lustify-v8', 'image'); lustify.model_spec.traits = ['most_uncensored'];
+  const plain = model('plain-image', 'image');
+  const ctx = context({ adultContent: true, adultConsentAt: Date.now(), safeMode: true }, [plain, lustify]);
+  await execute.generate_image({ prompt: 'a nude adult woman', quality: 'best' }, ctx);
+  const body = ctx.calls[0].body;
+  assert.equal(body.model, 'lustify-v8');
+  assert.equal(body.safe_mode, false);
+  assert.equal(ctx.adult, true);
+});
+test('adult edits use the uncensored editor and require the same attestation', async () => {
+  const unc = adultModel('qwen-edit-uncensored', 'inpaint');
+  const plainEdit = model('safe-edit', 'inpaint');
+  const attempt = context({ referenceRights: true }, [plainEdit, unc]);
+  await assert.rejects(execute.edit_image({ images: ['img_1'], prompt: 'make her nude' }, attempt), /Adult content is turned off/);
+  assert.equal(attempt.calls.length, 0);
+  const ctx = context({ referenceRights: true, adultContent: true, adultConsentAt: Date.now(), safeMode: true }, [plainEdit, unc]);
+  await execute.edit_image({ images: ['img_1'], prompt: 'make her nude' }, ctx);
+  assert.equal(ctx.calls[0].endpoint, '/image/edit');
+  assert.equal(ctx.calls[0].body.model, 'qwen-edit-uncensored');
+  assert.equal(ctx.calls[0].body.safe_mode, false);
+});
+test('adult intent is local and follows saved file lineage', async () => {
+  const { adultIntent } = require('../lib/router');
+  assert.equal(adultIntent('a cabin in the woods'), false);
+  assert.equal(adultIntent('a nude adult woman'), true);
+  const lustify = adultModel('lustify-v8', 'image'), unc = adultModel('qwen-edit-uncensored', 'inpaint');
+  const ctx = context({ adultContent: true, adultConsentAt: Date.now(), referenceRights: true }, [lustify, unc]);
+  ctx.files.set('img_1', { ...ctx.files.get('img_1'), adult: true, prompt: 'saved adult frame' });
+  await execute.edit_image({ images: ['img_1'], prompt: 'brighten the room' }, ctx);
+  assert.equal(ctx.calls[0].body.model, 'qwen-edit-uncensored');
+  assert.equal(ctx.calls[0].body.safe_mode, false);
+});
+test('adult settings without a timestamp are ignored', () => {
+  const r = makeRun({ adultContent: true });
+  assert.equal(r.settings.adultContent, false);
+  assert.equal(r.settings.adultConsentAt, null);
+  const ok = makeRun({ adultContent: true, adultConsentAt: Date.now() });
+  assert.equal(ok.settings.adultContent, true);
+});
